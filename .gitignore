@@ -1,6 +1,5 @@
-.clasp.json
-.clasprc.json
+node_modules/
 .env
 .env.*
-__pycache__/
-*.pyc
+.clasp.json
+frontend/dist/

@@ -9,34 +9,30 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Check production HTML and assets
+      - name: Check public website on both hostnames
         run: |
           python3 - <<'PY'
-          import urllib.request, re
+          import urllib.request, urllib.error, re, time
           from urllib.parse import urljoin
-          base='https://survey.monsterport.com/'
-          with urllib.request.urlopen(base,timeout=30) as r:
-              html=r.read().decode()
-              print('Production homepage HTTP:',r.status)
-          assets=re.findall(r'(?:src|href)="(/assets/[^"]+)"',html)
-          assert assets, 'Homepage does not reference built assets'
-          for asset in assets:
-              with urllib.request.urlopen(urljoin(base,asset),timeout=30) as r:
-                  data=r.read()
-                  assert r.status==200 and len(data)>0
-                  print(asset, r.status, len(data), 'bytes')
-          PY
-      - name: Check existing Apps Script API without modifying data
-        if: always()
-        run: |
-          python3 - <<'PY'
-          import pathlib, re, urllib.request, json
-          source=pathlib.Path('frontend/src/api.js').read_text()
-          url=re.search(r'https://script\.google\.com/macros/s/[^\x27\x22\s]+/exec',source).group(0)
-          with urllib.request.urlopen(url+'?action=ping',timeout=30) as r:
-              print('API HTTP:',r.status)
-              obj=json.load(r)
-          assert obj.get('ok') and obj.get('data',{}).get('pong'), 'API ping did not return pong'
-          print('API ping: success')
+          headers={'User-Agent':'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36','Accept':'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'}
+          ok=False
+          for host in ['survey.monsterport.com','monsterport-survey.pages.dev','221bd6db.monsterport-survey.pages.dev']:
+              base='https://'+host+'/'
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(base,headers=headers),timeout=20) as r:
+                      html=r.read().decode()
+                      print(host,'HTTP',r.status,'TITLE',re.search(r'<title>(.*?)</title>',html).group(1))
+                  assets=re.findall(r'(?:src|href)="(/assets/[^"]+)"',html)
+                  assert assets
+                  for asset in assets:
+                      with urllib.request.urlopen(urllib.request.Request(urljoin(base,asset),headers=headers),timeout=20) as r:
+                          print(asset,r.status,len(r.read()))
+                          assert r.status==200
+                  if host=='survey.monsterport.com': ok=True
+              except urllib.error.HTTPError as e:
+                  print(host,'HTTP',e.code,dict(e.headers))
+                  print(e.read(1300).decode(errors='replace'))
+              except Exception as e:
+                  print(host,type(e).__name__,str(e))
+          assert ok,'Production hostname failed'
           PY

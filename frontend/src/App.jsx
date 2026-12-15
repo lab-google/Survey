@@ -203,7 +203,7 @@ export default function App() {
   const project = path.match(/^\/admin\/projects\/([^/]+)/);
   const survey = path.match(/^\/survey\/([^/]+)(\/login)?$/);
   if (survey)
-    return <Survey projectId={survey[1]} loginOnly={Boolean(survey[2])} />;
+    return <Survey key={survey[1]} projectId={survey[1]} loginOnly={Boolean(survey[2])} />;
   if (path === "/") return <Landing />;
   if (path === "/admin/login") return <LoginPage Header={Header} />;
   if (path === "/register") return <RegisterPage Header={Header} />;
@@ -1481,6 +1481,10 @@ function Responses({ admin, projectId, data }) {
     [error, setError] = useState(null),
     [editingAccount, setEditingAccount] = useState(null),
     [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const shownPage = Math.min(page, totalPages);
   const load = () => {
     setLoading(true);
     api
@@ -1528,8 +1532,9 @@ function Responses({ admin, projectId, data }) {
       />
     );
   }
-  const displayRows = rows.map((r) => {
-    const q = data.schema.questions.find((x) => x.id === r.question_id) || {
+  const questionById = new Map(data.schema.questions.map(q => [q.id, q]));
+  const displayRows = rows.slice((shownPage - 1) * pageSize, shownPage * pageSize).map((r) => {
+    const q = questionById.get(r.question_id) || {
       title: r.question_id,
       type: "未知",
     };
@@ -1555,6 +1560,15 @@ function Responses({ admin, projectId, data }) {
       {loading ? (
         <div className="alert">資料載入中，請稍候…</div>
       ) : (
+        <>
+        <div className="row spread">
+          <span className="muted small">共 {rows.length} 筆回答 · 第 {shownPage} / {totalPages} 頁</span>
+          <div className="row">
+            <select className="input" style={{width:"auto"}} aria-label="每頁筆數" value={pageSize} onChange={e => {setPageSize(Number(e.target.value));setPage(1);}}>{[25,50,100].map(n => <option key={n} value={n}>{n} 筆／頁</option>)}</select>
+            <button className="btn secondary small" disabled={shownPage<=1} onClick={()=>setPage(shownPage-1)}>上一頁</button>
+            <button className="btn secondary small" disabled={shownPage>=totalPages} onClick={()=>setPage(shownPage+1)}>下一頁</button>
+          </div>
+        </div>
         <SimpleTable
           rows={displayRows}
           renderAction={(r) => (
@@ -1566,6 +1580,7 @@ function Responses({ admin, projectId, data }) {
             </button>
           )}
         />
+        </>
       )}
     </div>
   );
@@ -2192,12 +2207,14 @@ function SimpleTable({ rows = [], columns, renderAction }) {
 
 function Survey({ projectId, loginOnly }) {
   const [session, setSession] = useState(() => userSession.get(projectId));
+  const [initialSurvey, setInitialSurvey] = useState(null);
 
   useEffect(() => {
     setSession(userSession.get(projectId));
   }, [projectId, loginOnly]);
 
-  const handleLogin = useCallback((newSession) => {
+  const handleLogin = useCallback((newSession, surveyData = null) => {
+    setInitialSurvey(validSurveyData(surveyData, projectId) ? surveyData : null);
     setSession(newSession);
     go(`/survey/${projectId}`);
   }, [projectId]);
@@ -2217,8 +2234,10 @@ function Survey({ projectId, loginOnly }) {
       <SurveyForm
         projectId={projectId}
         session={session}
+        initialSurvey={initialSurvey}
         onLogout={() => {
           userSession.clear(projectId);
+          setInitialSurvey(null);
           setSession(null);
           go(`/survey/${projectId}/login`);
         }}
@@ -2227,33 +2246,58 @@ function Survey({ projectId, loginOnly }) {
     </>
   );
 }
+function validSurveyData(data, projectId) {
+  return Boolean(data && String(data.project?.id) === String(projectId) &&
+    Array.isArray(data.schema?.sections) && Array.isArray(data.schema?.questions) &&
+    Object.prototype.hasOwnProperty.call(data, "answers") &&
+    Object.prototype.hasOwnProperty.call(data, "revision") &&
+    Object.prototype.hasOwnProperty.call(data, "status"));
+}
+function splitLoginResponse(data, projectId) {
+  const { surveyData, survey, ...session } = data || {};
+  const embedded = surveyData || survey;
+  if (!session.token || !session.account) throw new Error("登入回應不完整");
+  return { session, survey: validSurveyData(embedded, projectId) ? embedded : null };
+}
 function SurveyLogin({ projectId, onLogin }) {
   const [meta, setMeta] = useState(null),
     [form, setForm] = useState({ account: "", password: "" }),
     [error, setError] = useState(null),
     [busy, setBusy] = useState(false);
+  // Share this mount's initialization across React's development effect replay.
+  // Never persist completed survey data or use a prior survey as a substitute for a fresh server response.
+  const initialization = useRef(null);
+  const finish = (data) => {
+    const result = splitLoginResponse(data, projectId);
+    userSession.set(projectId, result.session);
+    if (onLogin) onLogin(result.session, result.survey);
+    else go(`/survey/${projectId}`);
+  };
   useEffect(() => {
-    api
-      .respondentProject({ projectId })
-      .then(async (r) => {
-        setMeta(r.data);
-        if (r.data.accessMode === "public") {
-          const guestId = resumeGuestId(window.location) || localStorage.getItem(`survey_guest_${projectId}`);
-          try {
-            const res = await api.respondentGuestLogin({ projectId, guestId });
-            localStorage.setItem(`survey_guest_${projectId}`, res.data.account);
-            userSession.set(projectId, res.data);
-            if (onLogin) {
-              onLogin(res.data);
-            } else {
-              go(`/survey/${projectId}`);
-            }
-          } catch (x) {
-            setError(x);
-          }
+    let active = true;
+    if (!initialization.current) {
+      initialization.current = (async () => {
+        const guestId = resumeGuestId(window.location) || localStorage.getItem(`survey_guest_${projectId}`);
+        // Enable the one-request route only after the GAS deployment is verified.
+        if (import.meta.env.VITE_SURVEY_BOOTSTRAP === "1") {
+          const r = await api.respondentBootstrap({ projectId, guestId });
+          return { meta: r.data.meta, login: r.data.login };
         }
-      })
-      .catch(setError);
+        const r = await api.respondentProject({ projectId });
+        if (r.data.accessMode !== "public") return { meta: r.data };
+        const res = await api.respondentGuestLogin({ projectId, guestId });
+        return { meta: r.data, login: res.data };
+      })();
+    }
+    initialization.current.then(({ meta, login }) => {
+      if (!active) return;
+      setMeta(meta);
+      if (login) {
+        localStorage.setItem(`survey_guest_${projectId}`, login.account);
+        finish(login);
+      }
+    }).catch((e) => { if (active) setError(e); });
+    return () => { active = false; };
   }, [projectId, onLogin]);
   async function login(e) {
     e.preventDefault();
@@ -2265,12 +2309,7 @@ function SurveyLogin({ projectId, onLogin }) {
         account: form.account.trim(),
         password: form.password,
       });
-      userSession.set(projectId, r.data);
-      if (onLogin) {
-        onLogin(r.data);
-      } else {
-        go(`/survey/${projectId}`);
-      }
+      finish(r.data);
     } catch (x) {
       setError(x);
       window.toast(x.message || "登入驗證失敗，請確認帳號與密碼。", "error");
@@ -2342,11 +2381,15 @@ function SurveyLogin({ projectId, onLogin }) {
   );
 }
 
-function SurveyForm({ projectId, session, onLogout }) {
-  const [data, setData] = useState(null),
+function SurveyForm({ projectId, session, initialSurvey, onLogout }) {
+  const [data, setData] = useState(() => validSurveyData(initialSurvey, projectId) ? initialSurvey : null),
     [errorMsg, setErrorMsg] = useState("");
   useEffect(() => {
     let active = true;
+    if (validSurveyData(initialSurvey, projectId)) {
+      setData(initialSurvey);
+      return () => { active = false; };
+    }
     api
       .respondentSurvey({ token: session.token, projectId })
       .then((r) => {
@@ -2360,7 +2403,7 @@ function SurveyForm({ projectId, session, onLogout }) {
     return () => {
       active = false;
     };
-  }, [session.token, projectId]);
+  }, [session.token, projectId, initialSurvey]);
   if (!data) {
     if (errorMsg)
       return (

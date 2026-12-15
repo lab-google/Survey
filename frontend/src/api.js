@@ -4,7 +4,7 @@ const REQUEST_TIMEOUT_MS = 20000;
 const RETRY_DELAYS = [0, 400, 800, 1500, 2500];
 const RETRYABLE_STATUS = new Set([404, 408, 429, 500, 502, 503, 504]);
 const RETRYABLE_ACTIONS = new Set([
-  'respondentProject', 'respondentLogin', 'respondentGuestLogin',
+  'respondentBootstrap', 'respondentProject', 'respondentLogin', 'respondentGuestLogin',
   'respondentSurvey', 'respondentSave', 'respondentSubmit', 'respondentUpload',
   'adminProjects', 'adminProject', 'adminResponses', 'adminStats',
   'adminLogs', 'adminInventory', 'adminProfile', 'adminLogin', 'attachmentDownload',

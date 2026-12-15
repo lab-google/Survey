@@ -158,14 +158,14 @@ export default function Landing({ variant = "v2" }) {
     </nav>
 
     <main>
-      <section className="landing-hero">
-        
+      <section className="landing-hero monster-hero">
+        <div className="monster-hero-copy">
         <h1>{v2 ? <>讓每一份問卷，更好填、更好管</> : <>問得更好，<br />答案自然更清楚。</>}</h1>
         <p>{v2 ? "支援公開填答與指定名單，集中管理填寫進度與回收結果。" : "操作直覺、題型豐富，而且免費。從 20+ 種問項、名單與填答權限，到即時統計與 Excel 匯出，一個地方就能完成。"}</p>
-        <div className="hero-actions"><button className="pill primary" onClick={() => go("/register")}>建立第一份問卷</button><a className="pill link" href="#features">看看如何運作 <span>→</span></a></div>
-        <div className="hero-proof" aria-label="產品特色"><span>免信用卡</span><span>支援匿名填答</span><span>Excel／CSV 匯出</span></div>
-        
-        <MiniBuilder v2={v2} />
+        <div className="hero-actions"><button className="pill primary" onClick={() => go("/register")}>免費建立問卷</button><a className="pill link" href="#features">了解功能 <span>→</span></a></div>
+        <div className="hero-proof" aria-label="產品特色"><span>免費使用</span><span>26 種題型</span><span>Excel 匯出</span></div>
+        </div>
+        <div className="monster-hero-preview"><MiniBuilder v2={v2} /></div>
       </section>
 
       <section className="promise" id="features">

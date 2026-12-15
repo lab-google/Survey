@@ -2,10 +2,10 @@ import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 const browser=await chromium.launch({headless:true});
 const page=await browser.newPage({viewport:{width:1440,height:900}});
-const errors=[];page.on('pageerror',e=>errors.push(e.message));
+const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('BROWSER ERROR',e.message)});page.on('console',m=>{if(m.type()==='error')console.error('CONSOLE',m.text())});page.on('requestfailed',r=>console.error('REQUEST FAILED',r.url(),r.failure()?.errorText));
 await page.route('https://**/*',async r=>r.fulfill({status:200,body:'',contentType:'text/html'}));
 try{
-  await page.goto('http://127.0.0.1:4173/Survey/question-fixture.html');
+  await page.goto('http://127.0.0.1:4173/question-fixture.html');
   const types=['short','paragraph','single','checkbox','dropdown','scale','radio_grid','checkbox_grid','date','time','signature','multi_image','linked_multi','linked_short','linked_matrix','image_choice','star_rating','cascading','ranking','allocation','inventory','heatmap','text_highlight','maxdiff','location','terms'];
   const q=t=>page.locator('#q-'+t);
   for(const t of types)await q(t).waitFor({state:'visible'});
@@ -56,4 +56,4 @@ try{
   await page.setViewportSize({width:390,height:844});
   for(const t of types)await q(t).waitFor({state:'visible'});
   console.log('PASS 26/26 actual Question component input interactions, mocked media/geographic dependencies; mobile renders all types; no JS errors');
-}finally{await browser.close()}
+}catch(e){console.error('PAGE',await page.locator('body').innerText().catch(()=>''));throw e;}finally{await browser.close()}

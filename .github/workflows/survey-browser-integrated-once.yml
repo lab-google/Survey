@@ -25,9 +25,9 @@ jobs:
         run: |
           printf '\nexport { Question, TYPES };\n' >> src/App.jsx
           cat > question-fixture.html <<'HTML'
-          <!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/Survey/tests/question-fixture.jsx"></script></body></html>
+          <!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/question-fixture.jsx"></script></body></html>
           HTML
-          npx vite --host 127.0.0.1 --port 4173 --base /Survey/ >/tmp/survey-vite.log 2>&1 &
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4173/Survey/question-fixture.html >/dev/null && break; sleep 1; done
-          node tests/question-browser.mjs
+          npx vite --host 127.0.0.1 --port 4173 --base / >/tmp/survey-vite.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4173/question-fixture.html >/dev/null && break; sleep 1; done
+          node tests/question-browser.mjs || { cat /tmp/survey-vite.log; exit 1; }
           node tests/admin-browser.mjs

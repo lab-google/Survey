@@ -1,6 +1,6 @@
 frontend/dist/404.html
+frontend/dist/assets/index-BBb0DPd4.js
 frontend/dist/assets/index-CqLXAlyv.css
-frontend/dist/assets/index-DIhD08_o.js
-frontend/dist/assets/surveyExport-Crjq1ome.js
+frontend/dist/assets/surveyExport-CzSLOWmb.js
 frontend/dist/favicon.svg
 frontend/dist/index.html

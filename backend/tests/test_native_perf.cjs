@@ -1,0 +1,25 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const files=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+for(const f of files)if(f.type==='SERVER_JS')new vm.Script(f.source);
+const by=Object.fromEntries(files.map(f=>[f.name,f.source]));
+assert.ok(!by.ReadPerformance.includes('function recordLogin_('));
+assert.ok(by.ApiResponder.includes("logProject_(p,'使用者',account,'使用者登入'"));
+assert.ok(by.ApiResponder.includes("logProject_(p,'訪客',account,'訪客進入'"));
+const ctx=vm.createContext({console,Date,JSON,Number,Array,Object,Set,Math});
+vm.runInContext(by.Database,ctx);vm.runInContext(by.ReadPerformance,ctx);
+const cache=new Map();ctx.perfCacheGet_=k=>cache.get(k)||null;ctx.perfCachePut_=(k,v)=>cache.set(k,v);ctx.sha256_=s=>s;ctx.Utilities={getUuid:()=>String(Math.random())};
+const pg={getName:()=> '使用者回答',getParent:()=>({getId:()=> 'fixture'}),getLastRow:()=>6};
+ctx.writeHint_(ctx.pageIndexKey_(pg,'account',false,4,2),[[2,4]],10);
+const hint=ctx.capturePageAppend_(pg,['account','other'],5,[['A',''],['B','']]);
+assert.equal(JSON.stringify(hint.runs),'[[2,6]]');ctx.invalidatePageIndex_(pg);ctx.publishPageAppend_(pg,['account','other'],5,[['A',''],['B','']],hint);
+assert.equal(JSON.stringify(ctx.readHint_(ctx.pageIndexKey_(pg,'account',false,6,2))),'[[2,6]]');
+console.log('PASS GAS syntax, native login restored, incremental pagination retained');
+
+let nativeReads=0;
+const mock={getRange:(r,c,n,w)=>({getValues:()=>{nativeReads++;return Array.from({length:n},(_,i)=>Array.from({length:w},(_,j)=>(r+i)+':'+(c+j)));}})};
+ctx.batchRangeValues_=()=>null;
+const blocks=Array.from({length:60},(_,i)=>({row:i*2+2,col:1,count:1,width:2}));
+const result=ctx.readPositionBlocks_(mock,blocks,null,true);
+assert.equal(nativeReads,1);assert.equal(JSON.stringify(result[59]),JSON.stringify([['120:1','120:2']]));
+nativeReads=0;ctx.readPositionBlocks_(mock,[{row:2,col:1,count:1,width:2},{row:10000,col:1,count:1,width:2}],null,true);assert.equal(nativeReads,2);
+console.log('PASS native 60-range coalescing in one read; sparse distant blocks stay bounded');

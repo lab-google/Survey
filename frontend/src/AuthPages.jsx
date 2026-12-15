@@ -22,6 +22,9 @@ const Field = ({ label, children }) => (
  * before issuing the normal Survey session. Never trust browser email data.
  * Existing accounts must be explicitly linked after password authentication.
  */
+// Reuse the existing MonsterPort browser OAuth client from QueueMonster.
+// Its public client ID is not a secret. GAS must validate the same audience.
+const GOOGLE_WEB_CLIENT_ID = "113413961731-ul2hvkcuf5ljnm0dp134bbefol1ksmts.apps.googleusercontent.com";
 const googleAuthEnabled = import.meta.env.VITE_GOOGLE_AUTH_ENABLED === "true";
 let googleScriptPromise;
 function loadGoogleIdentity() {
@@ -64,11 +67,11 @@ function GoogleLogin({ busy, setBusy, setError }) {
         ]);
         if (!active) return;
         const { clientId, nonce, challengeId } = config.data || {};
-        if (!clientId || !nonce || !challengeId) {
+        if (clientId !== GOOGLE_WEB_CLIENT_ID || !nonce || !challengeId) {
           throw new Error("Google 登入尚未完成設定。");
         }
         identity.initialize({
-          client_id: clientId,
+          client_id: GOOGLE_WEB_CLIENT_ID,
           nonce,
           auto_select: false,
           ux_mode: "popup",

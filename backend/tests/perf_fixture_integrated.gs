@@ -132,10 +132,10 @@ function surveyFixtureTest_(input){
     flush();
     var session=login('9001'),startStock=rows_(stock).find(function(r){return r.question_id==='STOCK'&&r.option_value==='A';}),oldLogs=inventoryLog.getLastRow();
     check(Number(startStock.remaining_stock)===5,'stock initial');
-    var orig=Sheets.Spreadsheets.batchUpdate,commits=0; // Actual API is used, not mocked.
+    var commits=surveyAtomicCommitCount_; // Actual API is used, not mocked.
     var start=Date.now();
     var sent=respondentSubmit_({token:session.token,projectId:p.project_id,requestId:'integrated-inventory-1',revision:session.survey.revision,answers:{Q1:'atomic final',STOCK:{A:2}}});
-    flush();check(sent.ok,'inventory submit');
+    flush();check(sent.ok&&surveyAtomicCommitCount_===commits+1,'inventory submit single atomic batch');
     var left=rows_(stock).find(function(r){return r.question_id==='STOCK'&&r.option_value==='A';});
     check(Number(left.remaining_stock)===3,'inventory decrement');
     check(inventoryLog.getLastRow()===oldLogs+1,'inventory audit exactly once');
@@ -159,6 +159,34 @@ function surveyFixtureTest_(input){
     resetHint(oldAccount);var moved=keyedRow_(users,'account',oldAccount);
     check(moved&&moved.row!==one.row&&moved.item.account===oldAccount,'stale persistent hint safely repaired');
     return {ok:true,data:{atomicInventory:true,atomicReplay:true,rejectionNoPartialWrite:true,persistentHint:true,staleHintRepaired:true,advancedWriteAvailable:!perfCacheGet_('ss:v4:atomicUnavailable'),durationMs:Date.now()-start}};
+  }
+  if(op==='alltypes'){
+    var typeNames=['short','paragraph','single','checkbox','dropdown','scale','radio_grid','checkbox_grid','date','time','signature','multi_image','linked_multi','linked_short','linked_matrix','image_choice','star_rating','cascading','ranking','allocation','inventory','heatmap','text_highlight','maxdiff','location','terms'];
+    var opts=[{value:'A',label:'A'},{value:'B',label:'B'}];
+    var configs={scale:{min:1,max:5},radio_grid:{cols:['X','Y']},checkbox_grid:{cols:['X','Y']},linked_matrix:{prompts:[{id:'P',label:'Prompt',type:'short',required:true}]},star_rating:{max:5},allocation:{target:100},maxdiff:{setSize:2,rounds:1},terms:{terms:'Test',version:'1'}};
+    var questions=typeNames.map(function(t,i){return {id:'T'+i,sectionId:'S1',title:t,type:t,required:false,options:['single','checkbox','dropdown','radio_grid','checkbox_grid','image_choice','ranking','allocation','inventory','maxdiff','cascading'].indexOf(t)>=0?opts.map(function(o){return Object.assign({stock:100,initialStock:100},o);}):[],config:configs[t]||{}};});
+    var adminToken=createSession_('admin',{admin_id:p.admin_id,admin_name:'Fixture admin',role:'user'});
+    var args={token:adminToken,projectId:p.project_id};
+    var schema=validateSchema_({sections:[{id:'S1',title:'All types'}],questions:questions});
+    var res=adminSaveSchema_(Object.assign({},args,{schema:schema}));check(res.ok,'26 question schema save');
+    var linked=[12,13,14].map(function(i){return {questionId:'T'+i,account:'9002',value:'A',label:'A',active:true};});
+    linked.forEach(function(o){var r=adminSaveLinkedOptions_(Object.assign({},args,{questionId:o.questionId,options:[o]}));check(r.ok,'linked option save');});
+    var inventory=ss.getSheetByName('庫存設定');
+    var invRows=rows_(inventory);
+    ['A','B'].forEach(function(k){var existing=invRows.find(function(r){return r.question_id==='T20'&&r.option_value===k;});if(!existing)append_(inventory,{question_id:'T20',option_value:k,initial_stock:100,remaining_stock:100,updated_at:now_()});else{var found=keyedRowsWithPositions_(inventory,'question_id','T20').rows.find(function(r){return r.item.option_value===k;});var hdr=inventory.getRange(1,1,1,inventory.getLastColumn()).getValues()[0];inventory.getRange(found.row,hdr.indexOf('remaining_stock')+1).setValue(100);}});
+    flush();
+    var s=login('9002');check(s.survey.schema.questions.length===26,'all types loaded');
+    var values=['text','paragraph','A',['A'],'B','3',{A:'X'},{A:['Y']},'2026-12-15','12:30',{attachmentId:'synthetic-signature',fileName:'signature.png'},[{attachmentId:'synthetic-image',fileName:'image.png'}],['A'],{A:'linked text'},{A:{P:'matrix text'}},'A',4,['Region','City'],['B','A'],{A:40,B:60},{A:1,B:0},[{x:0.3,y:0.4}],[{start:0,end:2,sentiment:'positive'}],[{set:['A','B'],best:'A',worst:'B'}],{lat:25,lng:121,address:'fixture'},{accepted:true,termsVersion:'1',acceptedAt:now_()}];
+    var payload={};values.forEach(function(v,i){payload['T'+i]=v;});
+    var saved=respondentSave_({token:s.token,projectId:p.project_id,requestId:'alltypes-draft',revision:s.survey.revision,answers:payload});
+    check(saved.ok,'all types draft');
+    var done=respondentSubmit_({token:s.token,projectId:p.project_id,requestId:'alltypes-submit',revision:saved.data.revision,answers:payload});
+    check(done.ok,'all types submit');
+    var read=respondentSurvey_({token:s.token,projectId:p.project_id}).data;
+    typeNames.forEach(function(t,i){check(JSON.stringify(read.answers['T'+i])===JSON.stringify(values[i]),'roundtrip '+t);});
+    var admin=adminProject_(Object.assign({},args,{tab:'問卷設計',pagedUsers:true})).data;
+    check(admin.schema.questions.length===26,'admin schema reload');
+    return {ok:true,data:{types:26,roundTrip:true,adminSchema:true,linkedOptions:true,attachmentValuesOnly:true}};
   }
   if(op==='concurrent'){
     var account=String(input.fixtureAccount);check(['9002','9003'].indexOf(account)>=0,'allowed fixture account');

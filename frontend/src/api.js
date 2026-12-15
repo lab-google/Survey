@@ -77,7 +77,7 @@ async function request(action, payload = {}) {
 }
 
 // Coalesce only concurrent, identical read requests; never retain completed data.
-const READ_ONLY = new Set(["respondentProject", "respondentSurvey", "adminProjects", "adminProject", "adminResponses", "adminStats", "adminLogs", "adminInventory", "adminProfile"]);
+const READ_ONLY = new Set(["respondentProject", "respondentSurvey", "adminProjects", "adminProject", "adminResponses", "adminStats", "adminLogs", "adminInventory", "adminProfile", "adminUsers", "adminAttachments", "adminAdvancedAnalytics"]);
 const inFlight = new Map();
 function call(action, payload = {}) {
   if (!READ_ONLY.has(action) || (action === "respondentProject" && payload.bootstrap === true)) return request(action, payload);

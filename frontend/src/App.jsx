@@ -343,8 +343,11 @@ function ProjectEditor({ projectId }) {
     [saveStates, setSaveStates] = useState({}),
     [pendingPath, setPendingPath] = useState("");
   const [loadedTabs,setLoadedTabs]=useState({});
-  const [loadingTab,setLoadingTab]=useState("");
-  const requestSequence=useRef(0);
+  const [loadingTabs,setLoadingTabs]=useState({});
+  const requestSequences=useRef({});
+  const activeTabRef=useRef(tab);
+  activeTabRef.current=tab;
+  const loadingTab=loadingTabs[tab] ? tab : "";
   const editTabs=["專案設定","使用者設定","問卷設計"];
   const hasUnsavedChanges = Object.values(saveStates).some(Boolean);
   const reportSaveState = (key, pending) => setSaveStates((current) =>
@@ -375,15 +378,29 @@ function ProjectEditor({ projectId }) {
   }, [hasUnsavedChanges, projectId]);
   const load=useCallback(async(target="專案設定")=>{
     if(!admin)return;
-    const seq=++requestSequence.current;
-    setLoadingTab(target);setBusy(true);
+    const seq=(requestSequences.current[target]||0)+1;
+    requestSequences.current[target]=seq;
+    setLoadingTabs(old=>({...old,[target]:true}));
     try{
       const payload=(await api.adminProject({token:admin.token,projectId,tab:target,pagedUsers:true})).data;
-      if(seq!==requestSequence.current)return payload;
-      setData(previous=>({...previous,...payload,project:{...previous?.project,...payload.project},settings:{...previous?.settings,...payload.settings}}));
-      setLoadedTabs(old=>({...old,[target]:true}));setError(null);return payload;
-    }catch(x){if(seq===requestSequence.current)setError(x);throw x;}
-    finally{if(seq===requestSequence.current){setBusy(false);setLoadingTab("");}}
+      if(seq!==requestSequences.current[target])return payload;
+      const isActive=activeTabRef.current===target;
+      setData(previous=>{
+        // Hidden editors may finish a refresh after the user changes tab.
+        // Never let that refresh replace another tab's schema, settings or linked options.
+        if(!isActive && previous){
+          if(target==="使用者設定")return {...previous,fields:payload.fields??previous.fields,users:payload.users??previous.users,userPage:payload.userPage??previous.userPage};
+          return previous;
+        }
+        const next={...previous,...payload,project:{...previous?.project,...payload.project},settings:{...previous?.settings,...payload.settings}};
+        if(target==="回答資料" && previous?.linkedOptions && !payload.linkedOptions)next.linkedOptions=previous.linkedOptions;
+        return next;
+      });
+      if(isActive||target==="使用者設定")setLoadedTabs(old=>({...old,[target]:true}));
+      if(isActive)setError(null);
+      return payload;
+    }catch(x){if(seq===requestSequences.current[target]&&activeTabRef.current===target)setError(x);throw x;}
+    finally{if(seq===requestSequences.current[target])setLoadingTabs(old=>({...old,[target]:false}));}
   },[admin?.token,projectId]);
   useEffect(()=>{
     if(!editTabs.includes(tab)||!loadedTabs[tab])load(tab).catch(()=>{});
@@ -396,7 +413,7 @@ function ProjectEditor({ projectId }) {
     setData,
     setError,
     reload: () => load(tab),
-    busy,
+    busy: busy || Boolean(loadingTab),
     setBusy,
     reportSaveState,
   };

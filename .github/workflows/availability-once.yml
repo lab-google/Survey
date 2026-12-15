@@ -1,0 +1,42 @@
+name: One-time Survey availability check
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/availability-once.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check production HTML and assets
+        run: |
+          python3 - <<'PY'
+          import urllib.request, re
+          from urllib.parse import urljoin
+          base='https://survey.monsterport.com/'
+          with urllib.request.urlopen(base,timeout=30) as r:
+              html=r.read().decode()
+              print('Production homepage HTTP:',r.status)
+          assets=re.findall(r'(?:src|href)="(/assets/[^"]+)"',html)
+          assert assets, 'Homepage does not reference built assets'
+          for asset in assets:
+              with urllib.request.urlopen(urljoin(base,asset),timeout=30) as r:
+                  data=r.read()
+                  assert r.status==200 and len(data)>0
+                  print(asset, r.status, len(data), 'bytes')
+          PY
+      - name: Check existing Apps Script API without modifying data
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, urllib.request, json
+          source=pathlib.Path('frontend/src/api.js').read_text()
+          url=re.search(r'https://script\.google\.com/macros/s/[^\x27\x22\s]+/exec',source).group(0)
+          with urllib.request.urlopen(url+'?action=ping',timeout=30) as r:
+              print('API HTTP:',r.status)
+              obj=json.load(r)
+          assert obj.get('ok') and obj.get('data',{}).get('pong'), 'API ping did not return pong'
+          print('API ping: success')
+          PY

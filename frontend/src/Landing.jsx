@@ -153,18 +153,18 @@ export default function Landing({ variant = "v2" }) {
   const groupedList = useMemo(() => GUIDE_GROUPS.map(group => ({ ...group, guides: list.filter(item => group.items.includes(item[0])) })).filter(group => group.guides.length), [list]);
   return <div className="landing">
     <nav className="landing-nav" aria-label="主要導覽">
-      <button className="landing-brand" onClick={() => scrollTo({ top: 0, behavior: "smooth" })}><span>問</span>問卷所</button>
+      <button className="landing-brand" onClick={() => scrollTo({ top: 0, behavior: "smooth" })}><img className="monster-logo" src={import.meta.env.BASE_URL + "favicon.svg"} alt="" aria-hidden="true" />問卷怪獸</button>
       <div className="landing-links"><a href="#features">功能</a><a href="#guide">題型指南</a><button className="text-link" onClick={() => go("/admin/login")}>登入</button><button className="nav-cta" onClick={() => go("/register")}>開始建立</button></div>
     </nav>
 
     <main>
       <section className="landing-hero">
-        <div className="eyebrow">問卷所</div>
-        <h1>{v2 ? <>問卷建立與管理</> : <>問得更好，<br />答案自然更清楚。</>}</h1>
-        <p>{v2 ? "支援公開填答與指定名單，集中管理填寫進度與回收結果。" : "操作直覺、題型豐富，而且免費。從 20+ 種問項、名單與填答權限，到即時統計與 Excel／CSV 匯出，一個地方就能完成。"}</p>
+        
+        <h1>{v2 ? <>讓每一份問卷，更好填、更好管</> : <>問得更好，<br />答案自然更清楚。</>}</h1>
+        <p>{v2 ? "支援公開填答與指定名單，集中管理填寫進度與回收結果。" : "操作直覺、題型豐富，而且免費。從 20+ 種問項、名單與填答權限，到即時統計與 Excel 匯出，一個地方就能完成。"}</p>
         <div className="hero-actions"><button className="pill primary" onClick={() => go("/register")}>建立第一份問卷</button><a className="pill link" href="#features">看看如何運作 <span>→</span></a></div>
         <div className="hero-proof" aria-label="產品特色"><span>免信用卡</span><span>支援匿名填答</span><span>Excel／CSV 匯出</span></div>
-        <p className="preview-label">{v2 ? "從設計到回收，一處管理" : "從設計到回收，集中在同一個工作區"}</p>
+        
         <MiniBuilder v2={v2} />
       </section>
 
@@ -174,7 +174,7 @@ export default function Landing({ variant = "v2" }) {
         <div className="feature-grid">
           <article className="feature-card warm"><span className="feature-no">01</span><h3>{v2 ? "問卷設計" : "像寫文件一樣設計"}</h3><p>{v2 ? "提供 26 種題型，從單複選到矩陣、簽名，依需求安排作答流程。" : "把題目拖進段落、即時調整順序。基礎題型與進階研究題型放在清楚的分類中，不必猜功能藏在哪。"}</p><div className="feature-visual lines"><i /><i /><i /></div></article>
           <article className="feature-card blue"><span className="feature-no">02</span><h3>{v2 ? "填答權限" : "能開放大眾填寫，也能精準設定答題者名單"}</h3><p>{v2 ? "可讓取得連結的人匿名填寫，也可匯入帳號名單，限制只有指定人員登入作答。" : "除了像 Google 表單一樣，讓任何取得連結的人填寫，也能指定填答者並驗證身分，確保調查樣本來自真正需要的對象。"}</p><div className="feature-visual people"><i>林</i><i>王</i><i>陳</i><b>+24</b></div></article>
-          <article className="feature-card ink"><span className="feature-no">03</span><h3>{v2 ? "結果統計" : "結果不只是一張表"}</h3><p>{v2 ? "追蹤填寫進度、查看答案分布與分組統計，並匯出 CSV。" : "即時掌握回收率、答案分布與文字回饋。需要深入分析時，再匯出乾淨資料。"}</p><div className="feature-visual chart"><i /><i /><i /><i /><i /></div></article>
+          <article className="feature-card ink"><span className="feature-no">03</span><h3>{v2 ? "結果統計" : "結果不只是一張表"}</h3><p>{v2 ? "追蹤填寫進度、查看答案分布與分組統計，並匯出 Excel。" : "即時掌握回收率、答案分布與文字回饋。需要深入分析時，再匯出乾淨資料。"}</p><div className="feature-visual chart"><i /><i /><i /><i /><i /></div></article>
         </div>
       </section>
 
@@ -184,15 +184,15 @@ export default function Landing({ variant = "v2" }) {
       </section>
 
       <section className="guide" id="guide">
-        <div className="guide-head"><div><p className="section-kicker">題型指南</p><h2>{v2 ? "26 種題型" : "每一題，都有正確的問法。"}</h2><p>{v2 ? "找到適合的題型，查看設定方式與填答預覽。" : "從常見選項到研究型題目，這裡提供可直接套用的設定案例。"}</p></div><label className="guide-search"><span>搜尋題型或情境</span><input value={query} onChange={e => setQuery(e.target.value)} placeholder="例如：評分、預約、圖片" /><i>⌕</i></label></div>
+        <div className="guide-head"><div><h2>{v2 ? "26 種題型" : "每一題，都有正確的問法。"}</h2><p>{v2 ? "找到適合的題型，查看設定方式與填答預覽。" : "從常見選項到研究型題目，這裡提供可直接套用的設定案例。"}</p></div><label className="guide-search"><span>搜尋題型或情境</span><input value={query} onChange={e => setQuery(e.target.value)} placeholder="例如：評分、預約、圖片" /><i>⌕</i></label></div>
         <div className="guide-list">
           {groupedList.map((group) => <section className="guide-group" key={group.name}><header><span>{group.name}</span><p>{group.hint}</p></header>{group.guides.map(([name, summary, note, type]) => <details key={name}><summary><b>{name}</b><em>{summary}</em><i>＋</i></summary><div className="guide-detail"><div className="guide-copy"><section><small>這種題目適合什麼時候？</small><p>{note}</p></section><section><small>管理頁面怎麼設定？</small><ol>{stepFor(name).map(step => <li key={step}>{step}</li>)}</ol></section></div><section><small>填答者畫面預覽</small><AnswerPreview name={name} summary={summary} type={type} /><p className="preview-caption">預覽使用與正式填答頁相同的題型控制；內容為不含個資的示範資料。</p></section></div></details>)}</section>)}
           {!list.length && <div className="empty-guide">找不到符合的題型。試試「選擇」、「評分」或「上傳」。</div>}
         </div>
       </section>
 
-      <section className="final-cta"><p>{v2 ? "選好題型，預覽確認後就能分享。" : "你的下一份問卷，可以更清楚。"}</p><h2>{v2 ? "開始建立問卷" : "把時間留給真正重要的問題。"}</h2><button className="pill light" onClick={() => go("/register")}>建立第一份問卷</button></section>
+      <section className="final-cta"><h2>{v2 ? "開始建立問卷" : "把時間留給真正重要的問題。"}</h2><button className="pill light" onClick={() => go("/register")}>免費建立問卷</button></section>
     </main>
-    <footer><button className="landing-brand" onClick={() => scrollTo({ top: 0, behavior: "smooth" })}><span>問</span>問卷所</button><p>{v2 ? "建立問卷、管理填答者、追蹤回收結果。" : "讓調查設計回到清楚、誠實與好用。"}</p><div><a href="#guide">使用指南</a><button onClick={() => go("/admin/login")}>管理者登入</button></div></footer>
+    <footer><button className="landing-brand" onClick={() => scrollTo({ top: 0, behavior: "smooth" })}><img className="monster-logo" src={import.meta.env.BASE_URL + "favicon.svg"} alt="" aria-hidden="true" />問卷怪獸</button><p>MonsterPort · 怪獸港</p><div><a href="#guide">使用指南</a><button onClick={() => go("/admin/login")}>管理者登入</button></div></footer>
   </div>;
 }

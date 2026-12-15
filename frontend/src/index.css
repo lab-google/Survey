@@ -936,7 +936,7 @@ th {
   to { opacity: 1; }
 }
 
-/* 問卷所：產品介面與公開網站共用的品牌語言 */
+/* 問卷怪獸：產品介面與公開網站共用的品牌語言 */
 .topbar{height:66px;background:rgba(245,245,242,.92);backdrop-filter:blur(18px)}
 .brand-mark{width:28px;height:28px;border:1px solid #111;border-radius:50%;background:transparent;color:#111;font-size:.8rem;display:grid;place-items:center;font-weight:800;flex-shrink:0}
 .brand-context{display:block;margin-top:1px;color:var(--muted);font-size:.65rem;font-weight:600;letter-spacing:.08em}
@@ -957,3 +957,6 @@ th {
 @media(max-width:850px){.guide-detail{padding-left:0;grid-template-columns:1fr 1fr}}
 @media(max-width:560px){.landing-nav{padding-inline:14px}.landing-nav .nav-cta{padding:9px 13px}.landing-hero{padding:56px 16px 0}.landing-hero h1{font-size:clamp(2.75rem,15vw,4rem);line-height:.94;letter-spacing:-.065em}.landing-hero>p{font-size:.98rem;line-height:1.65}.preview-question{padding:17px 14px;grid-template-columns:25px 1fr}.promise>h2,.guide h2,.steps h2{font-size:2.55rem;line-height:1}.guide-group{margin-top:38px}.guide-group>header{display:block}.guide-group>header p{margin-top:5px}.guide-group summary{grid-template-columns:1fr 25px}.guide-detail{padding-left:0;grid-template-columns:1fr;gap:24px}.answer-sheet{margin:10px;padding:16px}}
 .survey-export { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+
+/* Survey Monster shared brand */
+.monster-logo{width:38px;height:38px;flex:none;display:block;border-radius:10px}.brand,.landing-brand{gap:10px;letter-spacing:0}.brand{cursor:pointer}.landing footer .monster-logo{width:32px;height:32px}.landing .nav-cta,.landing .pill.primary{background:#dfff73;color:#171817;border-color:#171817}.landing .nav-cta:hover,.landing .pill.primary:hover{background:#c9f34d}.landing .landing-links .text-link{display:inline-flex;align-items:center;white-space:nowrap}@media(max-width:560px){.landing .landing-links .text-link{display:inline-flex}.landing .landing-links{gap:9px}.landing .landing-brand{font-size:.95rem}.monster-logo{width:32px;height:32px}.landing .nav-cta{padding:9px 12px}.account-menu-copy small{display:none}}

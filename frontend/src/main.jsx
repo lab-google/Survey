@@ -21,8 +21,14 @@ async function checkUpdate() {
     }
   } catch (e) {}
 }
-checkUpdate();
-window.addEventListener('focus', checkUpdate);
+// The HTML already carries this build's version. Check only after returning to the tab.
+let lastVersionCheck = 0;
+window.addEventListener('focus', () => {
+  const now = Date.now();
+  if (now - lastVersionCheck < 60000) return;
+  lastVersionCheck = now;
+  checkUpdate();
+});
 
 if (localTime) {
   const v = document.createElement('div');

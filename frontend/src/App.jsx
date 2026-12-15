@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { api, adminSession, userSession } from "./api";
 import { mergeSurveyAnswers, resumeGuestId, resumeUrl } from "./surveySync";
@@ -174,7 +174,7 @@ function Header({ admin }) {
   return (
     <header className="topbar">
       <div className="brand" onClick={() => go(admin ? "/admin" : "/")}>
-        <span className="brand-mark">問</span><span>問卷所<small className="brand-context">管理工作區</small></span>
+        <img className="monster-logo" src={import.meta.env.BASE_URL + "favicon.svg"} alt="" aria-hidden="true" /><span>問卷怪獸</span>
       </div>
       {admin && (
         <div className="row account-actions">
@@ -2197,15 +2197,16 @@ function Survey({ projectId, loginOnly }) {
     setSession(userSession.get(projectId));
   }, [projectId, loginOnly]);
 
+  const handleLogin = useCallback((newSession) => {
+    setSession(newSession);
+    go(`/survey/${projectId}`);
+  }, [projectId]);
   if (loginOnly || !session) {
     return (
       <>
         <SurveyLogin
           projectId={projectId}
-          onLogin={(newSession) => {
-            setSession(newSession);
-            go(`/survey/${projectId}`);
-          }}
+          onLogin={handleLogin}
         />
         <ToastContainer />
       </>

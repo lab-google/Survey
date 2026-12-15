@@ -76,6 +76,19 @@ async function request(action, payload = {}) {
   throw lastError;
 }
 
-export const api = new Proxy({}, { get: (_, action) => (payload) => request(action, payload) });
+// Coalesce only concurrent, identical read requests; never retain completed data.
+const READ_ONLY = new Set(["respondentProject", "respondentSurvey", "adminProjects", "adminProject", "adminResponses", "adminStats", "adminLogs", "adminInventory", "adminProfile"]);
+const inFlight = new Map();
+function call(action, payload = {}) {
+  if (!READ_ONLY.has(action)) return request(action, payload);
+  const key = JSON.stringify([action, payload]);
+  if (inFlight.has(key)) return inFlight.get(key);
+  const pending = request(action, payload).finally(() => {
+    if (inFlight.get(key) === pending) inFlight.delete(key);
+  });
+  inFlight.set(key, pending);
+  return pending;
+}
+export const api = new Proxy({}, { get: (_, action) => (payload) => call(action, payload) });
 export const adminSession = { get: () => JSON.parse(sessionStorage.getItem('survey.admin') || 'null'), set: (v) => sessionStorage.setItem('survey.admin', JSON.stringify(v)), clear: () => sessionStorage.removeItem('survey.admin') };
 export const userSession = { get: (id) => JSON.parse(sessionStorage.getItem(`survey.user.${id}`) || 'null'), set: (id, v) => sessionStorage.setItem(`survey.user.${id}`, JSON.stringify(v)), clear: (id) => sessionStorage.removeItem(`survey.user.${id}`) };

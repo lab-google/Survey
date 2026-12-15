@@ -81,3 +81,6 @@ body:has(.landing) { min-width: 0; }
   .landing footer { padding: 32px 20px; gap: 16px; }
   .landing footer > div { flex-wrap: wrap; gap: 12px 24px; }
 }
+
+/* Keep login available on narrow screens. */
+@media(max-width:560px){.landing .landing-links .text-link{display:inline-flex}.landing .landing-hero h1{max-width:18em}.landing .landing-nav{gap:10px}}

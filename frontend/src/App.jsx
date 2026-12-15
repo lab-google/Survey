@@ -210,7 +210,7 @@ export default function App() {
   if (path === "/forgot-password") return <ForgotPage Header={Header} />;
   if (path.startsWith("/reset-password")) return <><ResetPage Header={Header} /><ToastContainer /></>;
   if (path === "/profile") return <><ProfilePage Header={Header} /><ToastContainer /></>;
-  if (project) return <><ProjectEditor projectId={project[1]} /><ToastContainer /></>;
+  if (project) return <><ProjectEditor key={project[1]} projectId={project[1]} /><ToastContainer /></>;
   if (path.startsWith("/admin")) return <><Dashboard /><ToastContainer /></>;
   go("/");
   return <ToastContainer />;
@@ -229,20 +229,27 @@ function Dashboard() {
     [error, setError] = useState(null),
     [creating, setCreating] = useState(false),
     [loading, setLoading] = useState(true);
-  const load = async () => {
-    if (!admin) return;
-    setLoading(true);
-    try {
-      setProjects((await api.adminProjects({ token: admin.token })).data);
-    } catch (x) {
-      setError(x);
-    } finally {
-      setLoading(false);
-    }
-  };
   useEffect(() => {
-    load();
-  }, []);
+    if (!admin) return;
+    let active=true;
+    (async()=>{
+      setLoading(true);
+      try {
+        const list=(await api.adminProjects({token:admin.token,summaryOnly:true})).data;
+        if(!active)return;
+        setProjects(list);setLoading(false);
+        for(let offset=0;offset<list.length&&active;offset+=4){
+          const projectIds=list.slice(offset,offset+4).map(p=>p.project_id);
+          const batch=(await api.adminProjects({token:admin.token,projectIds})).data;
+          if(!active)return;
+          const byId=new Map(batch.map(p=>[p.project_id,p]));
+          setProjects(current=>current.map(p=>byId.get(p.project_id)||p));
+        }
+      }catch(x){if(active)setError(x);}
+      finally{if(active)setLoading(false);}
+    })();
+    return ()=>{active=false;};
+  },[admin?.token]);
   async function create() {
     const name = prompt("請輸入問卷名稱");
     if (!name) return;
@@ -292,12 +299,12 @@ function Dashboard() {
                 <h2 className="title">{p.project_name}</h2>
                 <div className="grid">
                   <div>
-                    <span className="metric">{p.stats?.rate || 0}%</span>
+                    <span className="metric">{p.stats ? String(p.stats.rate||0)+"%" : "—"}</span>
                     <div className="muted small">填寫率</div>
                   </div>
                   <div>
                     <span className="metric">
-                      {p.stats?.submitted || 0} / {p.stats?.total || 0}
+                      {p.stats ? (p.stats.submitted||0)+" / "+(p.stats.total||0) : "—"}
                     </span>
                     <div className="muted small">已送出／全部使用者</div>
                   </div>
@@ -335,6 +342,10 @@ function ProjectEditor({ projectId }) {
     [busy, setBusy] = useState(false),
     [saveStates, setSaveStates] = useState({}),
     [pendingPath, setPendingPath] = useState("");
+  const [loadedTabs,setLoadedTabs]=useState({});
+  const [loadingTab,setLoadingTab]=useState("");
+  const requestSequence=useRef(0);
+  const editTabs=["專案設定","使用者設定","問卷設計"];
   const hasUnsavedChanges = Object.values(saveStates).some(Boolean);
   const reportSaveState = (key, pending) => setSaveStates((current) =>
     current[key] === pending ? current : { ...current, [key]: pending });
@@ -362,21 +373,21 @@ function ProjectEditor({ projectId }) {
       window.removeEventListener("app:navigate-request", beforeNavigate);
     };
   }, [hasUnsavedChanges, projectId]);
-  const load = async () => {
-    if (!admin) return;
-    setBusy(true);
-    try {
-      setData((await api.adminProject({ token: admin.token, projectId })).data);
-      setError(null);
-    } catch (x) {
-      setError(x);
-    } finally {
-      setBusy(false);
-    }
-  };
-  useEffect(() => {
-    load();
-  }, [projectId]);
+  const load=useCallback(async(target="專案設定")=>{
+    if(!admin)return;
+    const seq=++requestSequence.current;
+    setLoadingTab(target);setBusy(true);
+    try{
+      const payload=(await api.adminProject({token:admin.token,projectId,tab:target,pagedUsers:true})).data;
+      if(seq!==requestSequence.current)return payload;
+      setData(previous=>({...previous,...payload,project:{...previous?.project,...payload.project},settings:{...previous?.settings,...payload.settings}}));
+      setLoadedTabs(old=>({...old,[target]:true}));setError(null);return payload;
+    }catch(x){if(seq===requestSequence.current)setError(x);throw x;}
+    finally{if(seq===requestSequence.current){setBusy(false);setLoadingTab("");}}
+  },[admin?.token,projectId]);
+  useEffect(()=>{
+    if(!editTabs.includes(tab)||!loadedTabs[tab])load(tab).catch(()=>{});
+  },[tab,load]);
   if (!admin) return null;
   const ctx = {
     admin,
@@ -384,7 +395,7 @@ function ProjectEditor({ projectId }) {
     data,
     setData,
     setError,
-    reload: load,
+    reload: () => load(tab),
     busy,
     setBusy,
     reportSaveState,
@@ -403,6 +414,8 @@ function ProjectEditor({ projectId }) {
           {data && <span className="badge">{data.project.project_status}</span>}
         </div>
         <ErrorBox error={error} />
+        {!data&&!error&&<div className="alert">資料載入中…</div>}
+        {!data&&error&&<button className="btn secondary" onClick={()=>load(tab).catch(()=>{})}>重新載入</button>}
         {data && (
           <>
             <nav className="tabs">
@@ -417,16 +430,18 @@ function ProjectEditor({ projectId }) {
               ))}
             </nav>
             <section className="card">
-              <div hidden={tab !== "專案設定"}><Settings {...ctx} /></div>
-              <div hidden={tab !== "使用者設定"}><Users {...ctx} /></div>
-              <div hidden={tab !== "問卷設計"}><Builder {...ctx} /></div>
-              {tab === "填寫狀況" && <Status {...ctx} />}{" "}
-              {tab === "回答資料" && <Responses {...ctx} />}{" "}
-              {tab === "統計分析" && <Stats {...ctx} />}{" "}
-              {tab === "庫存管理" && <InventoryAdmin {...ctx} />}{" "}
-              {tab === "附件管理" && <Attachments {...ctx} />}{" "}
-              {tab === "分享設定" && <Share {...ctx} />}{" "}
-              {tab === "操作紀錄" && <Logs {...ctx} />}
+              {loadedTabs["專案設定"]&&<div hidden={tab!=="專案設定"}><Settings {...ctx}/></div>}
+              {loadedTabs["使用者設定"]&&<div hidden={tab!=="使用者設定"}><Users {...ctx} reload={()=>load("使用者設定")}/></div>}
+              {loadedTabs["問卷設計"]&&<div hidden={tab!=="問卷設計"}><Builder {...ctx}/></div>}
+              {loadingTab===tab&&!loadedTabs[tab]&&<div className="alert">資料載入中…</div>}
+              {!loadedTabs[tab]&&error&&loadingTab!==tab&&<button className="btn secondary" onClick={()=>load(tab).catch(()=>{})}>重新載入</button>}
+              {loadedTabs[tab]&&loadingTab!==tab&&tab==="填寫狀況"&&<Status {...ctx}/>}
+              {loadedTabs[tab]&&loadingTab!==tab&&tab==="回答資料"&&<Responses {...ctx}/>}
+              {loadedTabs[tab]&&loadingTab!==tab&&tab==="統計分析"&&<Stats {...ctx}/>}
+              {loadedTabs[tab]&&loadingTab!==tab&&tab==="庫存管理"&&<InventoryAdmin {...ctx}/>}
+              {loadedTabs[tab]&&loadingTab!==tab&&tab==="附件管理"&&<Attachments {...ctx}/>}
+              {loadedTabs[tab]&&loadingTab!==tab&&tab==="分享設定"&&<Share {...ctx}/>}
+              {loadedTabs[tab]&&loadingTab!==tab&&tab==="操作紀錄"&&<Logs {...ctx}/>}
             </section>
             {pendingPath && (
               <div className="save-guard-backdrop" role="presentation">
@@ -640,6 +655,18 @@ function Users({ admin, projectId, data, setData, reload, setError, reportSaveSt
   const [saveStatus, setSaveStatus] = useState(""),
     initialRef = useRef({ fields, labels, accessMode }),
     [importing, setImporting] = useState(false);
+  const [pagingUsers,setPagingUsers]=useState(false);
+  const userPage=data.userPage||{page:1,pageSize:100,total:(data.users||[]).length,totalPages:1};
+  const combinedSettings=data.capabilities?.combinedUserSettings===true;
+  async function loadUsers(page,pageSize=userPage.pageSize){
+    setPagingUsers(true);
+    try{
+      const r=await api.adminUsers({token:admin.token,projectId,page,pageSize});
+      if(!Array.isArray(r.data?.rows))throw new Error("使用者名單分頁回應不完整");
+      const {rows,...meta}=r.data;
+      setData(current=>({...current,users:rows,userPage:meta}));
+    }catch(x){setError(x);}finally{setPagingUsers(false);}
+  }
   const preview = useMemo(() => parseUserPaste(paste, fields, labels), [paste, fields, labels]);
   useEffect(() => {
     reportSaveState("users", JSON.stringify(initialRef.current) !== JSON.stringify({ fields, labels, accessMode }));
@@ -652,23 +679,14 @@ function Users({ admin, projectId, data, setData, reload, setError, reportSaveSt
     setSaveStatus("儲存中...");
     const t = setTimeout(async () => {
       try {
-        await api.adminUpdateProject({
-          token: admin.token,
-          projectId,
-          project: { accessMode },
-        });
-        await api.adminSaveUserFields({
-          token: admin.token,
-          projectId,
-          accountLabel: labels.account,
-          passwordLabel: labels.password,
-          fields,
-        });
+        if(!combinedSettings)await api.adminUpdateProject({token:admin.token,projectId,project:{accessMode}});
+        const saved=await api.adminSaveUserFields({token:admin.token,projectId,accountLabel:labels.account,passwordLabel:labels.password,fields,...(combinedSettings?{accessMode}:{})});
         initialRef.current = { fields, labels, accessMode };
         setData((prev) =>
           prev
             ? {
                 ...prev,
+                fields:saved.data||prev.fields,
                 settings: {
                   ...prev.settings,
                   access_mode: accessMode,
@@ -683,7 +701,7 @@ function Users({ admin, projectId, data, setData, reload, setError, reportSaveSt
       }
     }, 1000);
     return () => clearTimeout(t);
-  }, [fields, labels, accessMode, admin.token, projectId, setError, setData]);
+  }, [fields, labels, accessMode, admin.token, projectId, setError, setData, combinedSettings]);
   async function importUsers() {
     if (importing) return;
     setImporting(true);
@@ -694,7 +712,11 @@ function Users({ admin, projectId, data, setData, reload, setError, reportSaveSt
         users: preview.users,
         duplicateMode: mode,
       });
-      await reload();
+      const fresh=await reload();
+      if(fresh?.fields&&JSON.stringify(initialRef.current)===JSON.stringify({fields,labels,accessMode})){
+        const next=fresh.fields.filter(f=>!["account","password"].includes(f.field_key));
+        initialRef.current={fields:next,labels,accessMode};setFields(next);
+      }
       window.toast("匯入完成", "success");
     } catch (x) {
       setError(x);
@@ -705,16 +727,16 @@ function Users({ admin, projectId, data, setData, reload, setError, reportSaveSt
   const userRows = useMemo(() => {
     const accountHeader = labels.account || "帳號";
     const profileKeys = Array.from(
-      new Set(data.users.flatMap((u) => Object.keys(u.profile || {})))
+      new Set([...(data.fields||[]).map(f=>f.field_key).filter(k=>!["account","password","password_hash"].includes(k)),...(data.users||[]).flatMap(u=>Object.keys(u.profile||{}))])
     );
-    return data.users.map((u) => {
+    return (data.users||[]).map((u) => {
       const row = { [accountHeader]: u.account };
       profileKeys.forEach((key) => {
         row[key] = u.profile?.[key] ?? "";
       });
       return row;
     });
-  }, [data.users, labels.account]);
+  }, [data.users, data.fields, labels.account]);
 
   return (
     <div className="stack">
@@ -836,7 +858,8 @@ function Users({ admin, projectId, data, setData, reload, setError, reportSaveSt
           ]}
         />
       </div>
-      <SimpleTable rows={userRows} />
+      <PageControls page={userPage} busy={pagingUsers} label="位使用者" onPage={loadUsers}/>
+      <SimpleTable rows={userRows}/>
     </div>
   );
 }
@@ -1306,14 +1329,11 @@ function LinkedEditor({ admin, projectId, data, setError, questionId }) {
       }));
       const allOptions = [...otherFormatted, ...newOptions];
       try {
-        await api.adminSaveLinkedOptions({
-          token: admin.token,
-          projectId,
-          options: allOptions,
-        });
+        const scoped=data.capabilities?.scopedLinkedOptions===true;
+        const saved=await api.adminSaveLinkedOptions({token:admin.token,projectId,...(scoped?{questionId,options:newOptions}:{options:allOptions})});
         initialRef.current = text;
         setSaveStatus("已自動儲存");
-        data.linkedOptions = allOptions.map((x) => ({
+        data.linkedOptions = scoped ? [...data.linkedOptions.filter(x=>x.question_id!==questionId),...saved.data] : allOptions.map((x) => ({
           question_id: x.questionId,
           account: x.account,
           option_value: x.value,
@@ -1327,7 +1347,7 @@ function LinkedEditor({ admin, projectId, data, setError, questionId }) {
       }
     }, 1000);
     return () => clearTimeout(t);
-  }, [text, admin.token, projectId, questionId, setError, otherOptions, data]);
+  }, [text, admin.token, projectId, questionId, setError]);
   return (
     <div
       className="stack"
@@ -1379,9 +1399,10 @@ function LinkedMatrixEditor({ admin, projectId, data, setError, getSchema, q, on
         const all = [...validOthers.map((x) => ({ questionId:x.question_id, account:x.account, value:x.option_value, label:x.option_label, order:x.option_order, active:String(x.active)!=="false" })), ...records];
         // A newly-created matrix may not exist in Sheets yet. Persist the complete
         // matrix definition first so its assignments cannot race the schema autosave.
-        if (latestSchema) await api.adminSaveSchema({ token: admin.token, projectId, schema: latestSchema });
-        await api.adminSaveLinkedOptions({ token: admin.token, projectId, options: all });
-        data.linkedOptions = all.map((x) => ({ question_id:x.questionId, account:x.account, option_value:x.value, option_label:x.label, option_order:x.order, active:x.active }));
+        if(latestSchema&&!data.schema?.questions?.some(question=>question.id===q.id&&question.type==="linked_matrix"))await api.adminSaveSchema({token:admin.token,projectId,schema:latestSchema});
+        const scoped=data.capabilities?.scopedLinkedOptions===true;
+        const saved=await api.adminSaveLinkedOptions({token:admin.token,projectId,...(scoped?{questionId:q.id,options:records}:{options:all})});
+        data.linkedOptions=scoped?[...data.linkedOptions.filter(x=>x.question_id!==q.id),...saved.data]:all.map(x=>({question_id:x.questionId,account:x.account,option_value:x.value,option_label:x.label,option_order:x.order,active:x.active}));
         initial.current = assignments;
         setStatus("已自動儲存");
       } catch (error) {
@@ -1475,115 +1496,44 @@ function Metric({ label, value }) {
     </div>
   );
 }
-function Responses({ admin, projectId, data }) {
-  const [rows, setRows] = useState([]),
-    [statuses, setStatuses] = useState([]),
-    [error, setError] = useState(null),
-    [editingAccount, setEditingAccount] = useState(null),
-    [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
-  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
-  const shownPage = Math.min(page, totalPages);
-  const load = () => {
-    setLoading(true);
-    api
-      .adminResponses({ token: admin.token, projectId })
-      .then((r) => {
-        setRows(r.data.answers);
-        setStatuses(r.data.statuses);
-        setLoading(false);
-      })
-      .catch((e) => {
-        setError(e);
-        setLoading(false);
-      });
-  };
-  useEffect(() => {
-    load();
-  }, []);
-  if (editingAccount) {
-    const userAnswers = {};
-    rows
-      .filter((a) => a.account === editingAccount)
-      .forEach((a) => {
-        try {
-          userAnswers[a.question_id] = JSON.parse(a.answer_value);
-        } catch {
-          userAnswers[a.question_id] = a.answer_value;
-        }
-      });
-    const userStatus = statuses.find((s) => s.account === editingAccount) || {
-      account: editingAccount,
-      status: "未填寫",
-    };
-    return (
-      <AdminSurveyForm
-        admin={admin}
-        projectId={projectId}
-        data={data}
-        account={editingAccount}
-        initialAnswers={userAnswers}
-        initialStatus={userStatus}
-        onBack={() => {
-          setEditingAccount(null);
-          load();
-        }}
-      />
-    );
+function PageControls({page,busy,label="筆資料",onPage}){
+  return <div className="row spread"><span className="muted small">共 {page.total||0} {label} · 第 {page.page||1} / {page.totalPages||1} 頁</span><div className="row">
+    <select className="input" style={{width:"auto"}} aria-label="每頁筆數" value={page.pageSize||100} disabled={busy} onChange={e=>onPage(1,Number(e.target.value))}>{[25,50,100,200].map(n=><option key={n} value={n}>{n} 筆／頁</option>)}</select>
+    <button className="btn secondary small" disabled={busy||(page.page||1)<=1} onClick={()=>onPage(page.page-1,page.pageSize)}>上一頁</button>
+    <button className="btn secondary small" disabled={busy||(page.page||1)>=(page.totalPages||1)} onClick={()=>onPage(page.page+1,page.pageSize)}>下一頁</button>
+  </div></div>;
+}
+function Responses({admin,projectId,data}){
+  const [result,setResult]=useState({answers:[],statuses:[],linkedOptions:[],page:1,pageSize:50,total:0,totalPages:1});
+  const [error,setError]=useState(null),[editing,setEditing]=useState(null),[loading,setLoading]=useState(true),[opening,setOpening]=useState(false);
+  const serial=useRef(0);
+  async function load(page=result.page,pageSize=result.pageSize){
+    const seq=++serial.current;setLoading(true);setError(null);
+    try{
+      const r=await api.adminResponses({token:admin.token,projectId,page,pageSize});
+      if(seq!==serial.current)return;
+      if(!Array.isArray(r.data?.answers)||!Number.isFinite(r.data.total))throw new Error("回答資料分頁回應不完整");
+      setResult(r.data);
+    }catch(x){if(seq===serial.current)setError(x);}finally{if(seq===serial.current)setLoading(false);}
   }
-  const questionById = new Map(data.schema.questions.map(q => [q.id, q]));
-  const displayRows = rows.slice((shownPage - 1) * pageSize, shownPage * pageSize).map((r) => {
-    const q = questionById.get(r.question_id) || {
-      title: r.question_id,
-      type: "未知",
-    };
-    return {
-      帳號: r.account,
-      問題: q.title,
-      題型: TYPES[q.type] || q.type,
-      回答內容: decodeAnswer(q, r.answer_value, data.linkedOptions),
-      狀態: r.status,
-      建立時間: fmt(r.created_at),
-      最後更新: fmt(r.updated_at),
-      送出時間: r.submitted_at ? fmt(r.submitted_at) : "",
-      更新者: r.updated_by,
-    };
+  useEffect(()=>{load(1,50);return()=>{serial.current++;};},[projectId]);
+  async function openAccount(account){
+    if(opening)return;setOpening(true);setError(null);
+    try{
+      const r=await api.adminResponses({token:admin.token,projectId,account});
+      if(!Array.isArray(r.data?.answers))throw new Error("使用者回答回應不完整");
+      const answers={};
+      r.data.answers.filter(x=>String(x.account)===String(account)).forEach(x=>{try{answers[x.question_id]=JSON.parse(x.answer_value);}catch{answers[x.question_id]=x.answer_value;}});
+      setEditing({account,answers,status:r.data.statuses?.find(x=>String(x.account)===String(account))||{account,status:"未填寫"},linkedOptions:r.data.linkedOptions||[]});
+    }catch(x){setError(x);}finally{setOpening(false);}
+  }
+  if(editing)return <AdminSurveyForm admin={admin} projectId={projectId} data={{...data,linkedOptions:editing.linkedOptions}} account={editing.account} initialAnswers={editing.answers} initialStatus={editing.status} onBack={()=>{setEditing(null);load();}}/>;
+  const questionById=new Map(data.schema.questions.map(q=>[q.id,q]));
+  const displayRows=result.answers.map(r=>{
+    const q=questionById.get(r.question_id)||{title:r.question_id,type:"未知"};
+    return {帳號:r.account,問題:q.title,題型:TYPES[q.type]||q.type,回答內容:decodeAnswer(q,r.answer_value,(result.linkedOptions||[]).filter(x=>String(x.account)===String(r.account))),狀態:r.status,建立時間:fmt(r.created_at),最後更新:fmt(r.updated_at),送出時間:r.submitted_at?fmt(r.submitted_at):"",更新者:r.updated_by};
   });
-  return (
-    <div className="stack">
-      <div className="row spread">
-        <h2>回答資料</h2>
-        <SurveyExportButton admin={admin} projectId={projectId} />
-      </div>
-      <ErrorBox error={error} />
-      {loading ? (
-        <div className="alert">資料載入中，請稍候…</div>
-      ) : (
-        <>
-        <div className="row spread">
-          <span className="muted small">共 {rows.length} 筆回答 · 第 {shownPage} / {totalPages} 頁</span>
-          <div className="row">
-            <select className="input" style={{width:"auto"}} aria-label="每頁筆數" value={pageSize} onChange={e => {setPageSize(Number(e.target.value));setPage(1);}}>{[25,50,100].map(n => <option key={n} value={n}>{n} 筆／頁</option>)}</select>
-            <button className="btn secondary small" disabled={shownPage<=1} onClick={()=>setPage(shownPage-1)}>上一頁</button>
-            <button className="btn secondary small" disabled={shownPage>=totalPages} onClick={()=>setPage(shownPage+1)}>下一頁</button>
-          </div>
-        </div>
-        <SimpleTable
-          rows={displayRows}
-          renderAction={(r) => (
-            <button
-              className="btn secondary small"
-              onClick={() => setEditingAccount(r["帳號"])}
-            >
-              編輯
-            </button>
-          )}
-        />
-        </>
-      )}
-    </div>
-  );
+  return <div className="stack"><div className="row spread"><h2>回答資料</h2><SurveyExportButton admin={admin} projectId={projectId}/></div><ErrorBox error={error}/><PageControls page={result} busy={loading||opening} label="筆回答" onPage={load}/>{loading?<div className="alert">資料載入中，請稍候…</div>:<SimpleTable rows={displayRows} renderAction={r=><button className="btn secondary small" disabled={opening} onClick={()=>openAccount(r["帳號"])}>{opening?"讀取中…":"編輯"}</button>}/>}</div>;
 }
 function Stats({ admin, projectId, data }) {
   const [dimensions, setDimensions] = useState([]),
@@ -1592,7 +1542,7 @@ function Stats({ admin, projectId, data }) {
     [advancedError, setAdvancedError] = useState(null),
     [loading, setLoading] = useState(false);
   const profileKeys = Array.from(
-    new Set(data.users?.flatMap((u) => Object.keys(u.profile || {})) || [])
+    new Set(data.statProfileKeys || data.users?.flatMap((u) => Object.keys(u.profile || {})) || [])
   );
   const knownKeys = new Set(data.fields.map((f) => f.field_key));
   const allowed = [
@@ -1752,13 +1702,9 @@ function SurveyExportButton({ admin, projectId }) {
     busy.current = true;
     setDownloading(true);
     try {
-      // Re-read the existing authorized APIs so exports include the latest edits.
-      const [project, responses, exporter] = await Promise.all([
-        api.adminProject({ token: admin.token, projectId }),
-        api.adminResponses({ token: admin.token, projectId }),
-        import("./surveyExport.js"),
-      ]);
-      const buffer = await exporter.createSurveyWorkbook(project.data, responses.data);
+      const [bundle,exporter]=await Promise.all([api.adminResponses({token:admin.token,projectId,exportBundle:true}),import("./surveyExport.js")]);
+      if(!bundle.data?.project?.schema||!Array.isArray(bundle.data?.responses?.answers))throw new Error("完整匯出資料回應不完整");
+      const buffer=await exporter.createSurveyWorkbook(bundle.data.project,bundle.data.responses);
       const url = URL.createObjectURL(new Blob([buffer], { type: exporter.XLSX_MIME }));
       const anchor = document.createElement("a");
       try {
@@ -1842,19 +1788,18 @@ function Attachments({ admin, projectId }) {
     [preview, setPreview] = useState(null),
     [deleting, setDeleting] = useState(null),
     [deleteTarget, setDeleteTarget] = useState(null);
-  const load = () => {
-    setLoading(true);
-    api
-      .adminAttachments({ token: admin.token, projectId })
-      .then((r) => {
-        setRows(r.data);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-  };
+  const [pageInfo,setPageInfo]=useState({page:1,pageSize:50,total:0,totalPages:1});
+  const [error,setError]=useState(null);
+  const serial=useRef(0);
+  async function load(page=pageInfo.page,pageSize=pageInfo.pageSize){
+    const seq=++serial.current;setLoading(true);setError(null);
+    try{const r=await api.adminAttachments({token:admin.token,projectId,page,pageSize});if(seq!==serial.current)return;if(!Array.isArray(r.data?.rows))throw new Error("附件分頁回應不完整");const {rows,...meta}=r.data;setRows(rows);setPageInfo(meta);}
+    catch(x){if(seq===serial.current)setError(x);}finally{if(seq===serial.current)setLoading(false);}
+  }
+
   useEffect(() => {
-    load();
-  }, []);
+    load(1,50);return()=>{serial.current++;};
+  }, [projectId]);
 
   useEffect(() => {
     return () => {
@@ -1905,10 +1850,8 @@ function Attachments({ admin, projectId }) {
         projectId,
         attachmentId: deleteTarget.attachment_id,
       });
-      setRows((current) =>
-        current.filter((row) => row.attachment_id !== deleteTarget.attachment_id),
-      );
       setDeleteTarget(null);
+      await load();
       window.toast("附件已刪除", "success");
     } catch (error) {
       window.toast(error.message || "附件刪除失敗。", "error");
@@ -1918,7 +1861,7 @@ function Attachments({ admin, projectId }) {
   }
 
   async function downloadAllAttachments() {
-    if (downloadingAll || !rows.length) return;
+    if (downloadingAll || !pageInfo.total) return;
     setDownloadingAll(true);
     try {
       const response = await api.adminDownloadAllAttachments({ token: admin.token, projectId });
@@ -1959,11 +1902,12 @@ function Attachments({ admin, projectId }) {
             projectId={projectId}
             buttons={[{ kind: "attachments", label: "下載附件清單" }]}
           />
-          <button className="btn primary small" disabled={loading || downloadingAll || !rows.length} onClick={downloadAllAttachments}>
+          <button className="btn primary small" disabled={loading || downloadingAll || !pageInfo.total} onClick={downloadAllAttachments}>
             {downloadingAll ? "打包中…" : "打包下載所有附件"}
           </button>
         </div>
       </div>
+      <ErrorBox error={error}/><PageControls page={pageInfo} busy={loading} label="個附件" onPage={load}/>
       {loading ? (
         <div className="alert">資料載入中，請稍候…</div>
       ) : (
@@ -2278,15 +2222,14 @@ function SurveyLogin({ projectId, onLogin }) {
     if (!initialization.current) {
       initialization.current = (async () => {
         const guestId = resumeGuestId(window.location) || localStorage.getItem(`survey_guest_${projectId}`);
-        // Enable the one-request route only after the GAS deployment is verified.
-        if (import.meta.env.VITE_SURVEY_BOOTSTRAP === "1") {
-          const r = await api.respondentBootstrap({ projectId, guestId });
-          return { meta: r.data.meta, login: r.data.login };
-        }
-        const r = await api.respondentProject({ projectId });
-        if (r.data.accessMode !== "public") return { meta: r.data };
-        const res = await api.respondentGuestLogin({ projectId, guestId });
-        return { meta: r.data, login: res.data };
+        // GAS v47 combines public metadata, guest session and survey in one call.
+        const stableGuest = guestId || "guest_" + crypto.randomUUID().replaceAll("-", "").slice(0,16);
+        const r = await api.respondentProject({ projectId, bootstrap: true, guestId: stableGuest });
+        const { session: login, ...meta } = r.data;
+        if (meta.accessMode !== "public") return { meta };
+        if (login?.token) return { meta, login };
+        const res = await api.respondentGuestLogin({ projectId, guestId: stableGuest, includeSurvey: true });
+        return { meta, login: res.data };
       })();
     }
     initialization.current.then(({ meta, login }) => {
@@ -2308,6 +2251,7 @@ function SurveyLogin({ projectId, onLogin }) {
         projectId,
         account: form.account.trim(),
         password: form.password,
+        includeSurvey: true,
       });
       finish(r.data);
     } catch (x) {
@@ -2444,7 +2388,12 @@ function SurveyForm({ projectId, session, initialSurvey, onLogout }) {
           revision: rev,
         });
       }}
-      onReload={async () => (await api.respondentSurvey({ token: session.token, projectId })).data}
+      onReload={async () => {
+        const latest=(await api.respondentSurvey({token:session.token,projectId,schemaVersion:data.schemaVersion})).data;
+        if(data.schemaVersion && latest.schemaVersion && data.schemaVersion!==latest.schemaVersion)
+          throw new Error("問卷題目已更新，請保留草稿並重新載入後再儲存。");
+        return {...data,...latest,schema:latest.schema||data.schema};
+      }}
       uploadFn={async (file, questionId, type, seq) => {
         return await api.respondentUpload({
           token: session.token,
@@ -2493,7 +2442,7 @@ function AdminSurveyForm({
       showProgress: data.settings.show_progress !== false,
       writable: true,
     },
-    schema: data.schema,
+    schema:{...data.schema,questions:data.schema.questions.map(q=>!["linked_multi","linked_short","linked_matrix"].includes(q.type)?q:{...q,options:(data.linkedOptions||[]).filter(x=>String(x.account)===String(account)&&x.question_id===q.id&&String(x.active)!=="false").sort((a,b)=>a.option_order-b.option_order).map(x=>({value:x.option_value,label:x.option_label}))})},
     linkedOptions: data.linkedOptions,
     status: initialStatus,
     revision: "",

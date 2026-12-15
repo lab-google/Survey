@@ -4,7 +4,7 @@ const REQUEST_TIMEOUT_MS = 20000;
 const RETRY_DELAYS = [0, 400, 800, 1500, 2500];
 const RETRYABLE_STATUS = new Set([404, 408, 429, 500, 502, 503, 504]);
 const RETRYABLE_ACTIONS = new Set([
-  'respondentBootstrap', 'respondentProject', 'respondentLogin', 'respondentGuestLogin',
+  'respondentProject', 'respondentLogin', 'respondentGuestLogin',
   'respondentSurvey', 'respondentSave', 'respondentSubmit', 'respondentUpload',
   'adminProjects', 'adminProject', 'adminResponses', 'adminStats',
   'adminLogs', 'adminInventory', 'adminProfile', 'adminLogin', 'attachmentDownload',
@@ -80,7 +80,7 @@ async function request(action, payload = {}) {
 const READ_ONLY = new Set(["respondentProject", "respondentSurvey", "adminProjects", "adminProject", "adminResponses", "adminStats", "adminLogs", "adminInventory", "adminProfile"]);
 const inFlight = new Map();
 function call(action, payload = {}) {
-  if (!READ_ONLY.has(action)) return request(action, payload);
+  if (!READ_ONLY.has(action) || (action === "respondentProject" && payload.bootstrap === true)) return request(action, payload);
   const key = JSON.stringify([action, payload]);
   if (inFlight.has(key)) return inFlight.get(key);
   const pending = request(action, payload).finally(() => {

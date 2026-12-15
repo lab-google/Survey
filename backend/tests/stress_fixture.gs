@@ -1,11 +1,11 @@
 // Temporary, independent stress project only; no production master access.
 function stressFixture_(input){
   if(sha256_(String(input.fixtureToken||''))!=='__FIXTURE_HASH__')throw apiError_('FORBIDDEN','Fixture access denied');
-  var props=PropertiesService.getScriptProperties(),id=props.getProperty('stress_sheet'),op=input.fixtureOp;
+  var props=PropertiesService.getScriptProperties(),id=props.getProperty('stress_sheet___FIXTURE_ID__'),op=input.fixtureOp;
   function check(ok,msg){if(!ok)throw new Error(msg);}
   if(op==='setup'){
     check(!id,'fixture already exists');
-    var ss=SpreadsheetApp.create('TEMP Survey independent stress fixture __FIXTURE_ID__');props.setProperty('stress_sheet',ss.getId());
+    var ss=SpreadsheetApp.create('TEMP Survey independent stress fixture __FIXTURE_ID__');props.setProperty('stress_sheet___FIXTURE_ID__',ss.getId());
     ensureSheets_(ss,PROJECT_SHEETS_);
     putSettings_(ss.getSheetByName('專案設定'),{access_mode:'specified',sections:[{id:'S1',title:'Test',order:1}]});
     writeSchema_(ss,validateSchema_({sections:[{id:'S1',title:'Test'}],questions:[{id:'Q1',sectionId:'S1',type:'short',title:'Test answer',required:true}]}));
@@ -16,12 +16,16 @@ function stressFixture_(input){
   check(!!id,'missing fixture');
   var ss=SpreadsheetApp.openById(id);
   if(op==='cleanup'){
-    DriveApp.getFileById(id).setTrashed(true);props.deleteProperty('stress_sheet');return {ok:true,data:{cleaned:true}};
+    DriveApp.getFileById(id).setTrashed(true);props.deleteProperty('stress_sheet___FIXTURE_ID__');Object.keys(props.getProperties()).filter(function(k){return k.indexOf('stress_hint___FIXTURE_ID___')===0;}).forEach(function(k){props.deleteProperty(k);});return {ok:true,data:{cleaned:true}};
   }
-  var p={project_id:'stress-fixture',admin_id:'stress-admin',spreadsheet_id:id,project_name:'Synthetic stress',project_status:'開放填寫',start_date:'',end_date:''};
+  var p={project_id:'stress-fixture-__FIXTURE_ID__',admin_id:'stress-admin',spreadsheet_id:id,project_name:'Synthetic stress',project_status:'開放填寫',start_date:'',end_date:''};
   projectById_=function(projectId){check(String(projectId)===p.project_id,'wrong project');return p;};
   projectDb_=function(project){check(String(project.spreadsheet_id||project)===id,'wrong spreadsheet');return ss;};
   master_=function(){throw new Error('Master access forbidden');};
+  // Isolate stress contention from the live script lock. The deployed app's
+  // 8-second lock/retry behavior is reproduced on a separate user lock.
+  withLock_=function(fn){var lock=LockService.getUserLock();if(!lock.tryLock(8000))throw apiError_('SERVICE_BUSY','Fixture lock busy');try{return fn();}finally{try{SpreadsheetApp.flush();}finally{lock.releaseLock();}}};
+  durableRowSlot_=function(hash){return 'stress_hint___FIXTURE_ID___'+sha256_(hash).slice(0,3);};
   if(op==='submit'){
     var account=String(input.fixtureAccount||''),match=account.match(/^stress_(10|50|100)_(\d+)$/);
     check(match&&Number(match[2])<Number(match[1]),'invalid fixture account');

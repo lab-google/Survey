@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, adminSession } from "./api";
 
 const go = (path) => {
@@ -13,12 +13,128 @@ const Field = ({ label, children }) => (
   </div>
 );
 
+
+/*
+ * Google sign-in is enabled only after the GAS backend implements the two
+ * authenticated OAuth endpoints and its Google OAuth client is configured.
+ * googleAuthStart -> {clientId, nonce, challengeId}; googleAuthLogin verifies
+ * signature, issuer, audience, expiration, nonce and the one-use challenge
+ * before issuing the normal Survey session. Never trust browser email data.
+ * Existing accounts must be explicitly linked after password authentication.
+ */
+const googleAuthEnabled = import.meta.env.VITE_GOOGLE_AUTH_ENABLED === "true";
+let googleScriptPromise;
+function loadGoogleIdentity() {
+  if (window.google?.accounts?.id) return Promise.resolve(window.google.accounts.id);
+  if (!googleScriptPromise) {
+    googleScriptPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      script.defer = true;
+      script.onload = () => window.google?.accounts?.id
+        ? resolve(window.google.accounts.id)
+        : reject(new Error("Google 登入服務無法載入。"));
+      script.onerror = () => {
+        script.remove();
+        reject(new Error("Google 登入服務無法連線，請使用 Email 登入。"));
+      };
+      document.head.appendChild(script);
+    }).catch((error) => {
+      googleScriptPromise = undefined;
+      throw error;
+    });
+  }
+  return googleScriptPromise;
+}
+
+function GoogleLogin({ busy, setBusy, setError }) {
+  const target = useRef(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const [loadError, setLoadError] = useState("");
+  useEffect(() => {
+    if (!googleAuthEnabled) return;
+    let active = true;
+    async function setup() {
+      try {
+        const [config, identity] = await Promise.all([
+          api.googleAuthStart(),
+          loadGoogleIdentity(),
+        ]);
+        if (!active) return;
+        const { clientId, nonce, challengeId } = config.data || {};
+        if (!clientId || !nonce || !challengeId) {
+          throw new Error("Google 登入尚未完成設定。");
+        }
+        identity.initialize({
+          client_id: clientId,
+          nonce,
+          auto_select: false,
+          ux_mode: "popup",
+          callback: async ({ credential }) => {
+            if (!active || busyRef.current || !credential) return;
+            busyRef.current = true;
+            setBusy(true);
+            setError(null);
+            try {
+              const r = await api.googleAuthLogin({ credential, challengeId });
+              if (!active) return;
+              if (!r.data?.token || !r.data?.admin) {
+                throw new Error("登入服務未回傳有效的工作階段。");
+              }
+              adminSession.set(r.data);
+              go("/admin");
+            } catch (error) {
+              if (active) {
+                setError(error);
+                // A failed exchange may have consumed the server challenge.
+                if (target.current) target.current.replaceChildren();
+                setup();
+              }
+            } finally {
+              busyRef.current = false;
+              if (active) setBusy(false);
+            }
+          },
+        });
+        if (target.current) {
+          target.current.replaceChildren();
+          const width = Math.min(400, Math.floor(target.current.clientWidth));
+          identity.renderButton(target.current, {
+            theme: "outline",
+            size: "large",
+            text: "continue_with",
+            shape: "rectangular",
+            locale: "zh_TW",
+            ...(width > 0 ? { width } : {}),
+          });
+        }
+      } catch (error) {
+        if (active) setLoadError(error.message || "Google 登入暫時無法使用。");
+      }
+    }
+    setup();
+    return () => { active = false; };
+  }, [setBusy, setError]);
+
+  if (!googleAuthEnabled) return null;
+  return (
+    <div className="stack">
+      <div ref={target} aria-label="使用 Google 帳號繼續" />
+      {loadError && <div className="muted" role="status">{loadError}</div>}
+      <div className="muted" style={{ textAlign: "center" }}>或使用 Email</div>
+    </div>
+  );
+}
+
 export function LoginPage({ Header }) {
   const [form, setForm] = useState({ email: "", password: "" }),
     [error, setError] = useState(null),
     [busy, setBusy] = useState(false);
   async function submit(e) {
     e.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -40,6 +156,7 @@ export function LoginPage({ Header }) {
           <h1>登入</h1>
         </div>
         <ErrorBox error={error} />
+        <GoogleLogin busy={busy} setBusy={setBusy} setError={setError} />
         <Field label="Email">
           <input
             autoFocus
@@ -91,6 +208,7 @@ export function RegisterPage({ Header }) {
     [busy, setBusy] = useState(false);
   async function submit(e) {
     e.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -109,6 +227,7 @@ export function RegisterPage({ Header }) {
       <form className="narrow card stack" onSubmit={submit}>
         <h1>建立管理帳號</h1>
         <ErrorBox error={error} />
+        <GoogleLogin busy={busy} setBusy={setBusy} setError={setError} />
         <Field label="Email">
           <input
             type="email"

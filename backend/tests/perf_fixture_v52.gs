@@ -1,0 +1,102 @@
+// Only loaded into a temporary, token-gated fixture deployment. Never in the candidate.
+function surveyFixtureTest_(input){
+  if(sha256_(String(input.fixtureToken||''))!=='__FIXTURE_HASH__')throw apiError_('FORBIDDEN','Fixture access denied');
+  var props=PropertiesService.getScriptProperties(),key='survey_perf_fixture___FIXTURE_ID__',id=props.getProperty(key);
+  var op=String(input.fixtureOp||''),out={},ss,p,started=Date.now();
+  function check(value,label){if(!value)throw new Error('Fixture assertion: '+label);}
+  function flush(){SpreadsheetApp.flush();}
+  function testUser(account){return {account:account,password_hash:sha256_('fixture-password'),profile_json:'{}',status:'active',created_at:now_(),updated_at:now_()};}
+  if(op==='setup'){
+    if(id)throw new Error('Fixture already exists');
+    ss=SpreadsheetApp.create('TEMP Survey performance fixture __FIXTURE_ID__');
+    props.setProperty(key,ss.getId());
+    ensureSheets_(ss,PROJECT_SHEETS_);
+    putSettings_(ss.getSheetByName('專案設定'),{access_mode:'specified',description:'Fixture',sections:[{id:'S1',title:'Fixture',order:1}]});
+    writeSchema_(ss,validateSchema_({sections:[{id:'S1',title:'Fixture'}],questions:[{id:'Q1',sectionId:'S1',type:'short',title:'Answer',required:true}]}));
+    var users=ss.getSheetByName('問卷使用者設定'),records=[];
+    for(var i=0;i<600;i++)records.push(testUser('fixture_'+i));
+    records.push(testUser('9001'),testUser('9002'),testUser('9003'),testUser('001234'),testUser('1234'));
+    appendRecords_(users,records);
+    // A real old numeric value with a custom display format must still match 1234,
+    // while the text account 001234 stays a distinct account.
+    users.getRange(606,1).setNumberFormat('000000').setValue(1234);
+    flush();
+    return {ok:true,data:{users:605,setupMs:Date.now()-started}};
+  }
+  if(!id)throw new Error('No fixture');
+  ss=SpreadsheetApp.openById(id);
+  if(op==='cleanup'){
+    DriveApp.getFileById(id).setTrashed(true);props.deleteProperty(key);
+    return {ok:true,data:{cleaned:true}};
+  }
+  p={project_id:'fixture___FIXTURE_ID__',admin_id:'fixture-admin',spreadsheet_id:id,project_name:'Fixture',project_status:'開放填寫',start_date:'',end_date:''};
+  // Constrain every internal database access to the synthetic spreadsheet.
+  projectById_=function(projectId){if(String(projectId)!==p.project_id)throw new Error('Unexpected project');return p;};
+  projectDb_=function(project){if(String(project.spreadsheet_id||project)!==id)throw new Error('Unexpected spreadsheet');return ss;};
+  master_=function(){throw new Error('Master access forbidden in fixture');};
+  adminDisplayName_=function(){return 'Fixture admin';};
+  var users=ss.getSheetByName('問卷使用者設定'),answers=ss.getSheetByName('使用者回答'),status=ss.getSheetByName('填寫狀態'),audit=ss.getSheetByName('專案操作紀錄');
+  function resetHint(account){lookupHints_=Object.create(null);perfCacheRemove_(perfKey_('row',[ss.getId(),users.getSheetId(),'account',account]));}
+  function login(account){return respondentLogin_({projectId:p.project_id,account:account,password:'fixture-password',includeSurvey:true}).data;}
+  function save(session,requestId,value,submit,revision){return (submit?respondentSubmit_:respondentSave_)({token:session.token,projectId:p.project_id,requestId:requestId,answers:{Q1:value},revision:revision||''});}
+  if(op==='exercise'){
+    loginBatchCacheKey_=function(){return 'survey_fixture_login_'+ss.getId();};
+    var times={baselineNumeric:[],candidateNumeric:[],baselineLogin:[],candidateLogin:[]};
+    ['9001','9002','9003'].forEach(function(account){
+      resetHint(account);var t=Date.now();check(baselineKeyedRow_(users,'account',account).item.account===account,'baseline numeric');times.baselineNumeric.push(Date.now()-t);
+      resetHint(account);t=Date.now();check(keyedRow_(users,'account',account).item.account===account,'candidate numeric');times.candidateNumeric.push(Date.now()-t);
+    });
+    resetHint('1234');check(keyedRow_(users,'account','1234').item.account==='1234','formatted legacy numeric');
+    resetHint('001234');check(keyedRow_(users,'account','001234').item.account==='001234','leading zero preserved');
+    check(keyedRow_(users,'account','00000')===null,'absent account');
+    var before=pageRows_(users,{page:1,pageSize:25},'account',false);check(before.total===605&&before.rows.length===25,'initial pagination');
+    appendRecords_(users,[testUser('new_fixture')]);flush();
+    var hint=readHint_(pageIndexKey_(users,'account',false,users.getLastRow(),users.getLastColumn()));
+    var after=pageRows_(users,{page:99,pageSize:25},'account',false);
+    check(after.total===606&&after.rows[after.rows.length-1].account==='new_fixture','append page total and last user');
+    // Compare the same login bookkeeping operations; no schema read in either timing.
+    // Record a cold API rejection once separately, then measure the warm fallback.
+    recordLogin_(p,ss,'9001','使用者','使用者登入','Probe','使用者');flush();
+    var batchStatus=loginBatchLastStatus_;
+    ['9001','9002','9003'].forEach(function(account){
+      var t=Date.now();
+      withLock_(function(){touchStatus_(ss,account,{last_login_at:now_(),updated_by:'使用者'});});
+      logProject_(p,'使用者',account,'使用者登入','使用者',account,'Baseline',ss);flush();
+      times.baselineLogin.push(Date.now()-t);
+      t=Date.now();recordLogin_(p,ss,account,'使用者','使用者登入','Candidate','使用者');flush();
+      times.candidateLogin.push(Date.now()-t);
+    });
+    var beforeLogs=audit.getLastRow(),t=Date.now(),s=login('9001');
+    times.candidateLoginWithSurvey=Date.now()-t;
+    check(s.token&&s.survey&&s.survey.schema.questions.length===1,'specified login includes schema');
+    flush();check(audit.getLastRow()===beforeLogs+1,'one login audit');
+    var r=save(s,'fixture-save-1','draft',false,s.survey.revision);check(r.ok&&r.data.status.status==='已暫存','draft save');
+    var replay=save(s,'fixture-save-1','different',false,s.survey.revision);check(replay.data.revision===r.data.revision,'idempotency');
+    var final=save(s,'fixture-submit-1','final',true,r.data.revision);check(final.ok&&final.data.status.status==='已送出','submit');
+    var loaded=respondentSurvey_({projectId:p.project_id,token:s.token}).data;check(loaded.answers.Q1==='final','saved answer re-read');
+    var conflict=false;try{save(s,'fixture-conflict','wrong',false,'1999-01-01');}catch(e){conflict=e.code==='CONFLICT';}check(conflict,'revision conflict');
+    putSettings_(ss.getSheetByName('專案設定'),{access_mode:'public'});invalidatePublicMeta_(p.project_id);flush();
+    var guest=respondentProject_({projectId:p.project_id,bootstrap:true,guestId:'guest_fixture_test'}).data;
+    check(guest.session&&guest.session.survey.schema.questions.length===1,'public bootstrap');
+    putSettings_(ss.getSheetByName('專案設定'),{access_mode:'specified'});invalidatePublicMeta_(p.project_id);flush();
+    return {ok:true,data:{numericAndLeadingZero:true,pagination:true,incrementalPageHint:!!hint,specifiedLogin:true,publicBootstrap:true,audit:true,draft:true,submit:true,idempotency:true,revisionConflict:true,loginBatchAvailable:!perfCacheGet_(loginBatchCacheKey_()),loginBatchStatus:batchStatus,times:times}};
+  }
+  if(op==='concurrent'){
+    var account=String(input.fixtureAccount);check(['9002','9003'].indexOf(account)>=0,'allowed fixture account');
+    var s=login(account),r=save(s,'fixture-concurrent-'+account,'result-'+account,true,s.survey.revision);
+    check(r.ok,'concurrent submit');return {ok:true,data:{account:account,durationMs:Date.now()-started}};
+  }
+  if(op==='verify'){
+    var token=createSession_('admin',{admin_id:p.admin_id,admin_name:'Fixture admin',role:'user'});
+    var args={token:token,projectId:p.project_id};
+    var page=adminResponses_(Object.assign({},args,{page:1,pageSize:2})).data;
+    check(page.total===3&&page.answers.length===2,'real response server page');
+    var one=adminResponses_(Object.assign({},args,{account:'9002'})).data;
+    check(one.answers.length===1&&JSON.parse(one.answers[0].answer_value)==='result-9002','account-specific response');
+    var bundle=adminResponses_(Object.assign({},args,{exportBundle:true})).data;
+    check(bundle.responses.answers.length===3&&bundle.project.users.length===606&&bundle.project.schema.questions.length===1,'complete export');
+    var list=rows_(status);['9001','9002','9003'].forEach(function(account){check(list.filter(function(r){return r.account===account&&r.status==='已送出';}).length===1,'one submitted status '+account);});
+    return {ok:true,data:{responsePagination:true,accountResponse:true,completeExport:true,concurrentAnswers:3,concurrentStatus:true}};
+  }
+  throw new Error('Unknown fixture operation');
+}

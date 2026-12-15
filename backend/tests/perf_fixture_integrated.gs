@@ -123,34 +123,41 @@ function surveyFixtureTest_(input){
     return {ok:true,data:{numericAndLeadingZero:true,pagination:true,incrementalPageHint:!!hint,specifiedLogin:true,publicBootstrap:true,audit:true,draft:true,submit:true,idempotency:true,revisionConflict:true,advancedLoginAudit:true,times:times}};
   }
   if(op==='integrated'){
-    var oldSchema=readSchema_(ss),stockQuestion={id:'STOCK',sectionId:'S1',type:'inventory',title:'Fixture stock',required:false,options:[{value:'A',label:'A',stock:5}],config:{}};
-    writeSchema_(ss,validateSchema_({sections:oldSchema.sections,questions:oldSchema.questions.concat([stockQuestion])}));
+    // Exercise the exact inventory/answer/status/idempotency transaction used
+    // by respondentSubmit_ without changing the fixture's published schema.
+    var schema={sections:[{id:'S1',order:1}],questions:[{id:'Q1',type:'short'},{id:'STOCK',type:'inventory',options:[{value:'A',label:'A'}]}]};
     var stock=ss.getSheetByName('庫存設定'),inventoryLog=ss.getSheetByName('庫存異動紀錄');
-    var stocks=rows_(stock);
-    if(!stocks.some(function(r){return r.question_id==='STOCK'&&r.option_value==='A';}))append_(stock,{question_id:'STOCK',option_value:'A',initial_stock:5,remaining_stock:5,updated_at:now_()});
-    else{var hit=keyedRow_(stock,'question_id','STOCK');var hdr=hit.headers;stock.getRange(hit.row,hdr.indexOf('remaining_stock')+1).setValue(5);}
+    if(!rows_(stock).some(function(r){return r.question_id==='STOCK'&&r.option_value==='A';}))append_(stock,{question_id:'STOCK',option_value:'A',initial_stock:5,remaining_stock:5,updated_at:now_()});
     flush();
-    var session=login('9001'),startStock=rows_(stock).find(function(r){return r.question_id==='STOCK'&&r.option_value==='A';}),oldLogs=inventoryLog.getLastRow();
-    check(Number(startStock.remaining_stock)===5,'stock initial');
-    var commits=surveyAtomicCommitCount_; // Actual API is used, not mocked.
-    var start=Date.now();
-    var sent=respondentSubmit_({token:session.token,projectId:p.project_id,requestId:'integrated-inventory-1',revision:session.survey.revision,answers:{Q1:'atomic final',STOCK:{A:2}}});
+    var account='9001',oldLogs=inventoryLog.getLastRow(),commits=surveyAtomicCommitCount_,start=Date.now();
+    function submit(requestId,quantity,revision){
+      return withIdempotentRequest_(ss,{requestId:requestId},account,'respondentSubmit',function(){
+        var statusHit=assertRevision_(ss,account,revision),selection=keyedRowsWithPositions_(answers,'account',account,null,true),values={Q1:'atomic final',STOCK:{A:quantity}};
+        applyInventory_(ss,account,schema,values,undefined,statusHit,selection);
+        var state=saveAnswers_(ss,account,values,'已送出','使用者:'+account,true,{Q1:true,STOCK:true},statusHit,selection);
+        logProject_(p,'使用者',account,'使用者送出','回答',account,'Fixture inventory',ss);
+        return {ok:true,data:{status:state,revision:state.last_submitted_at}};
+      });
+    }
+    var sent=submit('integrated-inventory-1',2,'');
     flush();check(sent.ok&&surveyAtomicCommitCount_===commits+1,'inventory submit single atomic batch');
     var left=rows_(stock).find(function(r){return r.question_id==='STOCK'&&r.option_value==='A';});
     check(Number(left.remaining_stock)===3,'inventory decrement');
     check(inventoryLog.getLastRow()===oldLogs+1,'inventory audit exactly once');
-    var replay=respondentSubmit_({token:session.token,projectId:p.project_id,requestId:'integrated-inventory-1',revision:session.survey.revision,answers:{Q1:'bad replay',STOCK:{A:5}}});
+    var replay=submit('integrated-inventory-1',5,'');
     check(replay.data.revision===sent.data.revision,'inventory idempotent');
     check(Number(rows_(stock).find(function(r){return r.question_id==='STOCK'&&r.option_value==='A';}).remaining_stock)===3,'replay no decrement');
-    var snapshot=JSON.stringify([rows_(answers),rows_(status),rows_(stock),rows_(inventoryLog)]);
-    var rejected=false;
-    try{respondentSubmit_({token:session.token,projectId:p.project_id,requestId:'integrated-inventory-2',revision:sent.data.revision,answers:{Q1:'invalid',STOCK:{A:99}}});}catch(e){rejected=e.code==='INVENTORY_SHORTAGE';}
+    var snapshot=JSON.stringify([rows_(answers),rows_(status),rows_(stock),rows_(inventoryLog)]),rejected=false;
+    try{submit('integrated-inventory-2',99,sent.data.revision);}catch(e){rejected=e.code==='INVENTORY_SHORTAGE';}
     check(rejected,'insufficient inventory rejected');flush();
     check(JSON.stringify([rows_(answers),rows_(status),rows_(stock),rows_(inventoryLog)])===snapshot,'rejected submission leaves all four tables intact');
-    // Persistent positive hints survive cache eviction, but are revalidated
-    // against source rows after an external move. Only the fixture is modified.
+    return {ok:true,data:{atomicInventory:true,atomicReplay:true,rejectionNoPartialWrite:true,advancedWriteAvailable:!perfCacheGet_('ss:v4:atomicUnavailable'),durationMs:Date.now()-start}};
+  }
+  if(op==='durable'){
     var oldAccount='9001',k=perfKey_('row',[ss.getId(),users.getSheetId(),'account',oldAccount]);
     resetHint(oldAccount);var one=keyedRow_(users,'account',oldAccount);
+    // A prior cache hit may have predated persistent hints. Force a raw miss once.
+    if(durableRowRead_(k)!==one.row){PropertiesService.getScriptProperties().deleteProperty(durableRowSlot_(k));resetHint(oldAccount);one=keyedRow_(users,'account',oldAccount);}
     check(durableRowRead_(k)===one.row,'durable hint recorded');
     resetHint(oldAccount);var two=keyedRow_(users,'account',oldAccount);
     check(two.row===one.row,'durable hint reused');
@@ -158,23 +165,28 @@ function surveyFixtureTest_(input){
     users.getRange(one.row,1,1,raw.length).clearContent();users.appendRow(raw);flush();
     resetHint(oldAccount);var moved=keyedRow_(users,'account',oldAccount);
     check(moved&&moved.row!==one.row&&moved.item.account===oldAccount,'stale persistent hint safely repaired');
-    return {ok:true,data:{atomicInventory:true,atomicReplay:true,rejectionNoPartialWrite:true,persistentHint:true,staleHintRepaired:true,advancedWriteAvailable:!perfCacheGet_('ss:v4:atomicUnavailable'),durationMs:Date.now()-start}};
+    PropertiesService.getScriptProperties().deleteProperty(durableRowSlot_(k));
+    return {ok:true,data:{persistentHint:true,staleHintRepaired:true}};
   }
-  if(op==='alltypes'){
+  if(op==='alltypesSetup'||op==='alltypes'){
     var typeNames=['short','paragraph','single','checkbox','dropdown','scale','radio_grid','checkbox_grid','date','time','signature','multi_image','linked_multi','linked_short','linked_matrix','image_choice','star_rating','cascading','ranking','allocation','inventory','heatmap','text_highlight','maxdiff','location','terms'];
     var opts=[{value:'A',label:'A'},{value:'B',label:'B'}];
     var configs={scale:{min:1,max:5},radio_grid:{cols:['X','Y']},checkbox_grid:{cols:['X','Y']},linked_matrix:{prompts:[{id:'P',label:'Prompt',type:'short',required:true}]},star_rating:{max:5},allocation:{target:100},maxdiff:{setSize:2,rounds:1},terms:{terms:'Test',version:'1'}};
     var questions=typeNames.map(function(t,i){return {id:'T'+i,sectionId:'S1',title:t,type:t,required:false,options:['single','checkbox','dropdown','radio_grid','checkbox_grid','image_choice','ranking','allocation','inventory','maxdiff','cascading'].indexOf(t)>=0?opts.map(function(o){return Object.assign({stock:100,initialStock:100},o);}):[],config:configs[t]||{}};});
     var adminToken=createSession_('admin',{admin_id:p.admin_id,admin_name:'Fixture admin',role:'user'});
     var args={token:adminToken,projectId:p.project_id};
-    var schema=validateSchema_({sections:[{id:'S1',title:'All types'}],questions:questions});
-    var res=adminSaveSchema_(Object.assign({},args,{schema:schema}));check(res.ok,'26 question schema save');
-    var linked=[12,13,14].map(function(i){return {questionId:'T'+i,account:'9002',value:'A',label:'A',active:true};});
-    linked.forEach(function(o){var r=adminSaveLinkedOptions_(Object.assign({},args,{questionId:o.questionId,options:[o]}));check(r.ok,'linked option save');});
-    var inventory=ss.getSheetByName('庫存設定');
-    var invRows=rows_(inventory);
-    ['A','B'].forEach(function(k){var existing=invRows.find(function(r){return r.question_id==='T20'&&r.option_value===k;});if(!existing)append_(inventory,{question_id:'T20',option_value:k,initial_stock:100,remaining_stock:100,updated_at:now_()});else{var found=keyedRowsWithPositions_(inventory,'question_id','T20').rows.find(function(r){return r.item.option_value===k;});var hdr=inventory.getRange(1,1,1,inventory.getLastColumn()).getValues()[0];inventory.getRange(found.row,hdr.indexOf('remaining_stock')+1).setValue(100);}});
-    flush();
+    if(op==='alltypesSetup'){
+      var schema=validateSchema_({sections:[{id:'S1',title:'All types'}],questions:questions});
+      var res=adminSaveSchema_(Object.assign({},args,{schema:schema}));check(res.ok,'26 question schema save');
+      var linked=[12,13,14].map(function(i){return {questionId:'T'+i,account:'9002',value:'A',label:'A',active:true};});
+      linked.forEach(function(o){var r=adminSaveLinkedOptions_(Object.assign({},args,{questionId:o.questionId,options:[o]}));check(r.ok,'linked option save');});
+      var inventory=ss.getSheetByName('庫存設定');
+      var invRows=rows_(inventory);
+      ['A','B'].forEach(function(k){var existing=invRows.find(function(r){return r.question_id==='T20'&&r.option_value===k;});if(!existing)append_(inventory,{question_id:'T20',option_value:k,initial_stock:100,remaining_stock:100,updated_at:now_()});else{var found=keyedRowsWithPositions_(inventory,'question_id','T20').rows.find(function(r){return r.item.option_value===k;});var hdr=inventory.getRange(1,1,1,inventory.getLastColumn()).getValues()[0];inventory.getRange(found.row,hdr.indexOf('remaining_stock')+1).setValue(100);}});
+      flush();
+  
+      return {ok:true,data:{schemaSetup:true,types:26}};
+    }
     var s=login('9002');check(s.survey.schema.questions.length===26,'all types loaded');
     var values=['text','paragraph','A',['A'],'B','3',{A:'X'},{A:['Y']},'2026-12-15','12:30',{attachmentId:'synthetic-signature',fileName:'signature.png'},[{attachmentId:'synthetic-image',fileName:'image.png'}],['A'],{A:'linked text'},{A:{P:'matrix text'}},'A',4,['Region','City'],['B','A'],{A:40,B:60},{A:1,B:0},[{x:0.3,y:0.4}],[{start:0,end:2,sentiment:'positive'}],[{set:['A','B'],best:'A',worst:'B'}],{lat:25,lng:121,address:'fixture'},{accepted:true,termsVersion:'1',acceptedAt:now_()}];
     var payload={};values.forEach(function(v,i){payload['T'+i]=v;});

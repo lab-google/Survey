@@ -1,0 +1,33 @@
+name: Full Survey browser component and admin regression
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/survey-browser-integrated-once.yml']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser dependencies
+        working-directory: frontend
+        run: |
+          npm ci
+          npm install --no-save --package-lock=false playwright
+          npx playwright install chromium
+      - name: Run actual question components and admin browser checks
+        working-directory: frontend
+        run: |
+          printf '\nexport { Question, TYPES };\n' >> src/App.jsx
+          cat > question-fixture.html <<'HTML'
+          <!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/Survey/tests/question-fixture.jsx"></script></body></html>
+          HTML
+          npx vite --host 127.0.0.1 --port 4173 --base /Survey/ >/tmp/survey-vite.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4173/Survey/question-fixture.html >/dev/null && break; sleep 1; done
+          node tests/question-browser.mjs
+          node tests/admin-browser.mjs

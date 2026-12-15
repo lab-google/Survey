@@ -31,6 +31,8 @@ jobs:
           enablement: true
       - name: Build GitHub Pages
         working-directory: frontend
+        env:
+          VITE_GAS_API_URL: https://script.google.com/macros/s/AKfycbxDPFnhGSME0A0JjlND6gCdBZPqERP3rV8oiM8lvxS8vwVOyQ4hIUgS3oHz2Kblbq_BfA/exec
         run: |
           npm ci
           npx vite build --base /Survey/

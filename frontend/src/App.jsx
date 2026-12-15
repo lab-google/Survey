@@ -2014,6 +2014,8 @@ function Attachments({ admin, projectId }) {
 }
 function Share({ data }) {
   const getShareUrl = () => {
+    // Preview links must stay on GitHub Pages while the production site is frozen.
+    if (location.hostname === "lab-google.github.io") return `${location.origin}${import.meta.env.BASE_URL}#/survey/${data.project.project_id}/login`;
     const raw = data.project.login_url;
     if (raw && !/^https:\/\/kgilife\.github\.io\/survey-system(?:\/|$)/i.test(raw)) {
       if (raw.includes("#/survey/")) return raw;

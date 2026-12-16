@@ -55,51 +55,59 @@ function GoogleLogin({ busy, setBusy, setError }) {
   const target = useRef(null);
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const pending = useRef(null);
+  const setupRef = useRef(null);
   const [loadError, setLoadError] = useState("");
+  const [needsLink, setNeedsLink] = useState(false);
+  const [password, setPassword] = useState("");
   useEffect(() => {
     if (!googleAuthEnabled) return;
     let active = true;
+    async function finish(credential, challengeId, linkPassword) {
+      if (!active || busyRef.current || !credential) return;
+      busyRef.current = true;
+      setBusy(true);
+      setError(null);
+      try {
+        const r = await api.googleAuthLogin({ credential, challengeId, ...(linkPassword ? { password: linkPassword } : {}) });
+        if (!active) return;
+        if (!r.data?.token || !r.data?.admin) throw new Error("登入服務未回傳有效的工作階段。");
+        pending.current = null;
+        setNeedsLink(false);
+        setPassword("");
+        adminSession.set(r.data);
+        go("/admin");
+      } catch (error) {
+        if (!active) return;
+        if (error.code === "GOOGLE_LINK_REQUIRED" && !linkPassword) {
+          pending.current = { credential, challengeId };
+          setNeedsLink(true);
+          return;
+        }
+        pending.current = null;
+        setNeedsLink(false);
+        setPassword("");
+        setError(error);
+        if (target.current) target.current.replaceChildren();
+        setup();
+      } finally {
+        busyRef.current = false;
+        if (active) setBusy(false);
+      }
+    }
     async function setup() {
       try {
-        const [config, identity] = await Promise.all([
-          api.googleAuthStart(),
-          loadGoogleIdentity(),
-        ]);
+        setLoadError("");
+        const [config, identity] = await Promise.all([api.googleAuthStart(), loadGoogleIdentity()]);
         if (!active) return;
         const { clientId, nonce, challengeId } = config.data || {};
-        if (clientId !== GOOGLE_WEB_CLIENT_ID || !nonce || !challengeId) {
-          throw new Error("Google 登入尚未完成設定。");
-        }
+        if (clientId !== GOOGLE_WEB_CLIENT_ID || !nonce || !challengeId) throw new Error("Google 登入尚未完成設定。");
         identity.initialize({
           client_id: GOOGLE_WEB_CLIENT_ID,
           nonce,
           auto_select: false,
           ux_mode: "popup",
-          callback: async ({ credential }) => {
-            if (!active || busyRef.current || !credential) return;
-            busyRef.current = true;
-            setBusy(true);
-            setError(null);
-            try {
-              const r = await api.googleAuthLogin({ credential, challengeId });
-              if (!active) return;
-              if (!r.data?.token || !r.data?.admin) {
-                throw new Error("登入服務未回傳有效的工作階段。");
-              }
-              adminSession.set(r.data);
-              go("/admin");
-            } catch (error) {
-              if (active) {
-                setError(error);
-                // A failed exchange may have consumed the server challenge.
-                if (target.current) target.current.replaceChildren();
-                setup();
-              }
-            } finally {
-              busyRef.current = false;
-              if (active) setBusy(false);
-            }
-          },
+          callback: ({ credential }) => finish(credential, challengeId),
         });
         if (target.current) {
           target.current.replaceChildren();
@@ -117,15 +125,39 @@ function GoogleLogin({ busy, setBusy, setError }) {
         if (active) setLoadError(error.message || "Google 登入暫時無法使用。");
       }
     }
+    setupRef.current = { setup, finish };
     setup();
-    return () => { active = false; };
+    return () => {
+      active = false;
+      pending.current = null;
+      setupRef.current = null;
+    };
   }, [setBusy, setError]);
+
+  function linkAccount() {
+    const request = pending.current;
+    if (!request || !password || busyRef.current) return;
+    setupRef.current?.finish(request.credential, request.challengeId, password);
+  }
+  function cancelLink() {
+    pending.current = null;
+    setNeedsLink(false);
+    setPassword("");
+    setError(null);
+    setupRef.current?.setup();
+  }
 
   if (!googleAuthEnabled) return null;
   return (
     <div className="stack">
-      <div ref={target} aria-label="使用 Google 帳號繼續" />
-      {loadError && <div className="muted" role="status">{loadError}</div>}
+      <div ref={target} aria-label="使用 Google 帳號繼續" style={{ display: needsLink ? "none" : "block" }} />
+      {loadError && <div className="muted" role="status">{loadError} <button type="button" className="btn ghost" onClick={() => setupRef.current?.setup()}>重試</button></div>}
+      {needsLink && <div className="stack">
+        <p>此 Email 已有問卷怪獸帳號。請輸入原本的問卷怪獸密碼完成首次綁定。</p>
+        <input className="input" type="password" autoComplete="current-password" aria-label="原有問卷怪獸密碼" value={password} onChange={e => setPassword(e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); linkAccount(); } }} />
+        <button type="button" className="btn primary" disabled={busy || !password} onClick={linkAccount}>綁定 Google 帳號並登入</button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={cancelLink}>取消</button>
+      </div>}
       <div className="muted" style={{ textAlign: "center" }}>或使用 Email</div>
     </div>
   );

@@ -31,7 +31,7 @@ jobs:
           try{
             for(const width of [1280,390]){
               const page=await browser.newPage({viewport:{width,height:850}});
-              const creations=[],errors=[];let fail=true;
+              const creations=[],errors=[];let fail=true,uncertain=false,status='pending';
               page.on('pageerror',e=>errors.push(e.message));
               page.on('dialog',d=>{errors.push('unexpected native dialog');d.dismiss()});
               await page.addInitScript(()=>sessionStorage.setItem('survey.admin',JSON.stringify({token:'mock-ui-only',admin:{name:'測試管理員',email:'fixture@example.test'}})));
@@ -39,10 +39,12 @@ jobs:
                 const q=route.request().postDataJSON();
                 let result={ok:true,data:[]};
                 if(q.action==='adminCreateProject'){
-                  creations.push(q.project?.name);
+                  creations.push({name:q.project?.name,id:q.requestId});
+                  if(uncertain){await route.abort('failed');return;}
                   if(fail)result={ok:false,error:{code:'CREATE_FAILED',message:'DriveApp internal error'}};
                   else result={ok:true,data:{project_id:'inline-fixture'}};
                 }
+                if(q.action==='adminCreateProjectStatus')result={ok:true,data:{state:status,project_id:'recovered-fixture'}};
                 if(q.action==='adminProject')result={ok:false,error:{code:'FIXTURE_ONLY',message:'測試結束'}};
                 await route.fulfill({status:200,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify(result)});
               });
@@ -62,11 +64,26 @@ jobs:
               await field.press('Enter');
               await page.getByText('暫時無法完成操作，請稍後再試。',{exact:true}).waitFor();
               assert.equal(await field.inputValue(),'  內嵌問卷測試  ');
-              assert.equal(creations[0],'內嵌問卷測試');
+              assert.equal(creations[0].name,'內嵌問卷測試');
               fail=false;
               await page.getByRole('button',{name:'建立專案',exact:true}).click();
               await page.waitForURL('**/#/admin/projects/inline-fixture');
-              assert.deepEqual(creations,['內嵌問卷測試','內嵌問卷測試']);
+              assert.deepEqual(creations.map(x=>x.name),['內嵌問卷測試','內嵌問卷測試']);
+              assert.notEqual(creations[0].id,creations[1].id);
+              await page.goto('http://127.0.0.1:4173/#/admin');
+              await page.getByRole('button',{name:'＋ 新增專案',exact:true}).click();
+              await page.getByLabel('問卷名稱',{exact:true}).fill('不重複建立測試');
+              uncertain=true;
+              await page.getByRole('button',{name:'建立專案',exact:true}).click();
+              await page.getByRole('button',{name:'確認建立進度',exact:true}).waitFor();
+              assert.equal(creations.length,3);
+              await page.reload();
+              await page.getByRole('button',{name:'確認建立進度',exact:true}).waitFor();
+              assert.equal(creations.length,3);
+              status='complete';
+              await page.getByRole('button',{name:'確認建立進度',exact:true}).click();
+              await page.waitForURL('**/#/admin/projects/recovered-fixture');
+              assert.equal(creations.length,3);
               assert.deepEqual(errors,[]);
               await page.close();
               console.log('INLINE_CREATE_PASS',width);

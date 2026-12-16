@@ -29,15 +29,19 @@ jobs:
           const browser=await chromium.launch({headless:true});
           try {
             const page=await browser.newPage({locale:'zh-TW',viewport:{width:1280,height:800}});
+            page.on('console',m=>console.log('BROWSER_CONSOLE',m.type(),m.text().slice(0,400)));
+            page.on('pageerror',e=>console.log('BROWSER_ERROR',e.message));
+            page.on('requestfailed',r=>console.log('REQUEST_FAILED',new URL(r.url()).hostname,new URL(r.url()).pathname.slice(0,150),r.failure()?.errorText));
+            page.on('response',r=>{if(r.status()>=400)console.log('HTTP_ERROR',r.status(),new URL(r.url()).hostname,new URL(r.url()).pathname.slice(0,150));});
             const base='https://lab-google.github.io/Survey/';
             for(const path of ['#/admin/login','#/register']){
               let ready=false;
-              for(let i=0;i<5;i++){
+              for(let i=0;i<2;i++){
                 await page.goto(base+path,{waitUntil:'domcontentloaded'});
                 try{
                   await page.locator('[aria-label="使用 Google 帳號繼續"] iframe').waitFor({state:'visible',timeout:15000});
                   ready=true;break;
-                }catch(e){console.log('Waiting for live sign-in interface',i+1);}
+                }catch(e){console.log('UI_DIAGNOSTIC',i+1,await page.locator('body').innerText(),await page.locator('[aria-label="使用 Google 帳號繼續"]').count(),await page.evaluate(()=>({gis:!!window.google?.accounts?.id,iframes:[...document.querySelectorAll('iframe')].map(x=>({host:x.src?new URL(x.src,location.href).hostname:'',width:x.offsetWidth,height:x.offsetHeight}))})));}
               }
               assert(ready,'Live Google button not rendered: '+path);
               assert(await page.locator('input[type=password]').first().isVisible(),'Email password input missing');

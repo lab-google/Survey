@@ -960,3 +960,6 @@ th {
 
 /* Survey Monster shared brand */
 .monster-logo{width:38px;height:38px;flex:none;display:block;border-radius:10px}.brand,.landing-brand{gap:10px;letter-spacing:0}.brand{cursor:pointer}.landing footer .monster-logo{width:32px;height:32px}.landing .nav-cta,.landing .pill.primary{background:#dfff73;color:#171817;border-color:#171817}.landing .nav-cta:hover,.landing .pill.primary:hover{background:#c9f34d}.landing .landing-links .text-link{display:inline-flex;align-items:center;white-space:nowrap}@media(max-width:560px){.landing .landing-links .text-link{display:inline-flex}.landing .landing-links{gap:9px}.landing .landing-brand{font-size:.95rem}.monster-logo{width:32px;height:32px}.landing .nav-cta{padding:9px 12px}.account-menu-copy small{display:none}}
+
+/* Dashboard creation stays in the normal page flow. */
+.project-create-form{margin:16px 0;max-width:100%}.project-create-form h2{margin:0}.project-create-form .field{max-width:100%}.project-create-actions{justify-content:flex-end;flex-wrap:wrap}.project-create-actions .btn{min-width:108px}@media(max-width:560px){.project-create-actions .btn{flex:1;min-width:0}}

@@ -92,7 +92,7 @@ function surveyGoogleMapping_(sub){
   var key=sha256_(sub),rows=rows_(sheet);
   return rows.filter(function(r){return r.google_sub_hash===key;})[0]||null;
 }
-function surveyGoogleBind_(sub,id){
+function surveyGoogleBind_(sub,id,expectedEmail){
   return withLock_(function(){
     var ss=master_(),sheet=ss.getSheetByName(SURVEY_GOOGLE_BINDINGS);
     if(!sheet){sheet=ss.insertSheet(SURVEY_GOOGLE_BINDINGS);sheet.appendRow(['google_sub_hash','admin_id','created_at']);}
@@ -102,7 +102,8 @@ function surveyGoogleBind_(sub,id){
       if(conflict.length===1&&conflict[0].google_sub_hash===key&&String(conflict[0].admin_id)===String(id))return;
       throw apiError_('GOOGLE_LINK_CONFLICT','此管理帳號已綁定其他 Google 帳號。');
     }
-    surveyGoogleAdmin_(id);
+    var checked=surveyGoogleAdmin_(id);
+    if(expectedEmail&&String(checked.email||'').trim().toLowerCase()!==expectedEmail)throw surveyGoogleError_();
     sheet.appendRow([key,String(id),now_()]);
   });
 }
@@ -123,8 +124,15 @@ function surveyGoogleFinish_(claims,input,consume){
   }
   var email=claims.email.trim().toLowerCase();
   var accounts=rows_(master_().getSheetByName('管理員設定')).filter(function(a){return String(a.email||'').trim().toLowerCase()===email;});
-  // Never silently attach an unverified legacy account based on its email alone.
+  // Google is authoritative for Gmail and hosted Workspace addresses only.
   if(accounts.length){
+    if(accounts.length!==1)throw apiError_('GOOGLE_LINK_CONFLICT','此 Email 有多個帳號，請聯絡管理員。');
+    if(claims.email_verified===true&&(/@gmail\.com$/i.test(email)||(typeof claims.hd==='string'&&claims.hd.trim()))){
+      consume();
+      var existing=surveyGoogleAdmin_(accounts[0].admin_id);
+      surveyGoogleBind_(claims.sub,existing.admin_id,email);
+      return surveyGoogleSession_(surveyGoogleAdmin_(existing.admin_id));
+    }
     if(typeof input.password!=='string'||!input.password)throw apiError_('GOOGLE_LINK_REQUIRED','此 Email 已有問卷怪獸帳號，請輸入原密碼完成首次綁定。');
     consume();
     var signed=adminLogin_({email:email,password:input.password});
@@ -169,7 +177,7 @@ function surveyGoogleOAuthClaims_(code,verifier){
   if(!c||c.email_verified!==true||typeof c.sub!=='string'||!c.sub||c.sub.length>255||typeof c.email!=='string'||!validEmail_(c.email))throw surveyGoogleError_();
   var identities=result.user&&result.user.identities;
   if(!Array.isArray(identities)||!identities.some(function(i){return i.provider==='google'&&(String(i.id)===c.sub||String(i.identity_data&&i.identity_data.sub)===c.sub);}))throw surveyGoogleError_();
-  return {sub:c.sub,email:c.email};
+  return {sub:c.sub,email:c.email,email_verified:c.email_verified,hd:c.hd};
 }
 function surveyGoogleOAuthLogin_(input){
   var id=input.challengeId;

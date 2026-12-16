@@ -26,7 +26,7 @@ export const createRequestId = () =>
   globalThis.crypto?.randomUUID?.() || `req_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
 async function request(action, payload = {}) {
-  if (!ENDPOINT) throw new ApiError({ code: 'CONFIG', message: '尚未設定 VITE_GAS_API_URL' });
+  if (!ENDPOINT) throw new ApiError({ code: 'CONFIG', message: '服務暫時無法使用，請稍後再試。' });
   const requestId = payload.requestId || createRequestId();
   const maxAttempts = RETRYABLE_ACTIONS.has(String(action)) ? MAX_ATTEMPTS : 3;
   let lastError;
@@ -54,7 +54,7 @@ async function request(action, payload = {}) {
       let result;
       try { result = await response.json(); }
       catch {
-        lastError = new ApiError({ code: 'RESPONSE', message: '服務回應格式錯誤。', requestId, attempt });
+        lastError = new ApiError({ code: 'RESPONSE', message: '暫時無法取得資料，請稍後再試。', requestId, attempt });
         if (attempt < maxAttempts) continue;
         throw lastError;
       }

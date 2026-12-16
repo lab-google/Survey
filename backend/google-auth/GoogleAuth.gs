@@ -36,9 +36,9 @@ function surveyGoogleVerifyRsa_(signed,signature,key){
   var mod=surveyGoogleBytes_(key.n),ex=surveyGoogleBytes_(key.e),sig=surveyGoogleBytes_(signature);
   if(mod.length<256||mod.length>512||sig.length!==mod.length||mod[0]<128||ex.length>4)return false;
   var n=BigInt('0x'+surveyGoogleHex_(mod)),e=BigInt('0x'+surveyGoogleHex_(ex)),x=BigInt('0x'+surveyGoogleHex_(sig));
-  if(e<3n||e%2n===0n||x>=n)return false;
-  var y=1n;
-  while(e>0n){if(e%2n===1n)y=y*x%n;x=x*x%n;e=e/2n;}
+  if(e<BigInt(3)||e%BigInt(2)===BigInt(0)||x>=n)return false;
+  var y=BigInt(1);
+  while(e>BigInt(0)){if(e%BigInt(2)===BigInt(1))y=y*x%n;x=x*x%n;e=e/BigInt(2);}
   var actual=y.toString(16).padStart(mod.length*2,'0');
   var digest=surveyGoogleHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,signed,Utilities.Charset.UTF_8));
   var tail='3031300d060960864801650304020105000420'+digest;

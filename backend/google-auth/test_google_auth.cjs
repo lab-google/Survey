@@ -1,0 +1,42 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
+const file=process.argv[2]||'backend/google-auth/GoogleAuth.gs';
+const key=crypto.generateKeyPairSync('rsa',{modulusLength:2048});
+const jwk={...key.publicKey.export({format:'jwk'}),kid:'fixture-key',alg:'RS256',use:'sig'};
+const cache=new Map(),tables=new Map(),sessions=new Map();
+let lock=false;
+const admins=[{admin_id:'old-1',admin_name:'Existing',email:'existing@example.com',status:'active',role:'user',password:'legacy-pass'},{admin_id:'disabled-1',admin_name:'Disabled',email:'disabled@example.com',status:'disabled',role:'user',password:'legacy-pass'}];
+function sheet(rows){return {rows,appendRow(row){if(!this.headers){this.headers=row;return;}this.rows.push(Object.fromEntries(this.headers.map((h,i)=>[h,row[i]])));}};}
+tables.set('管理員設定',sheet(admins));
+const db={getSheetByName:n=>tables.get(n)||null,insertSheet(n){const s=sheet([]);tables.set(n,s);return s;}};
+const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
+const ctx=vm.createContext({
+  Utilities:{getUuid:crypto.randomUUID,base64DecodeWebSafe:s=>[...Buffer.from(s,'base64url')],newBlob:b=>({getDataAsString:()=>Buffer.from(b.map(x=>x&255)).toString('utf8')}),computeDigest:(_alg,s)=>[...crypto.createHash('sha256').update(s).digest()],DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF_8'}},
+  CacheService:{getScriptCache:()=>({get:k=>cache.get(k)||null,put:(k,v)=>cache.set(k,v),remove:k=>cache.delete(k)})},
+  UrlFetchApp:{fetch:()=>({getResponseCode:()=>200,getContentText:()=>JSON.stringify({keys:[jwk]}),getAllHeaders:()=>({'Cache-Control':'max-age=3600'})})},
+  apiError_:(code,message)=>Object.assign(Error(message),{code}),validEmail_:e=>/^[^@]+@[^@]+\.[^@]+$/.test(e),
+  withLock_:fn=>{assert.equal(lock,false,'Nested lock');lock=true;try{return fn();}finally{lock=false;}},
+  master_:()=>db,rows_:s=>s.rows,sha256_:hash,now_:()=>new Date().toISOString(),
+  createSession_:(_kind,identity)=>{const t=crypto.randomUUID();sessions.set(t,identity);return t;},
+  session_:(token)=>sessions.get(token),publicAdmin_:a=>({id:a.admin_id,email:a.email,name:a.admin_name,role:a.role}),
+  register_:i=>{assert.equal(i.password,i.confirmPassword);assert(i.password.length>=8&&i.password.length<=64);assert(!admins.some(a=>a.email===i.email));const a={admin_id:'new-'+admins.length,admin_name:'New',email:i.email,status:'active',role:'user',password:i.password};admins.push(a);return {ok:true,data:{token:ctx.createSession_('admin',a),admin:ctx.publicAdmin_(a)}};},
+  adminLogin_:i=>{const a=admins.find(a=>a.email===i.email&&a.password===i.password&&a.status==='active');if(!a)throw ctx.apiError_('INVALID_LOGIN','bad login');return {ok:true,data:{token:ctx.createSession_('admin',a),admin:ctx.publicAdmin_(a)}};}
+});
+new vm.Script(fs.readFileSync(file,'utf8')).runInContext(ctx);
+function start(){return ctx.surveyGoogleChallenge_({}).data;}
+function token(ch,overrides={},privateKey=key.privateKey,header={}){const now=Math.floor(Date.now()/1000);const h=Buffer.from(JSON.stringify({alg:'RS256',kid:jwk.kid,...header})).toString('base64url');const p=Buffer.from(JSON.stringify({iss:'https://accounts.google.com',aud:ctx.SURVEY_GOOGLE_CLIENT_ID,sub:'google-new',email:'new@example.com',email_verified:true,nonce:ch.nonce,iat:now,exp:now+3600,...overrides})).toString('base64url');return h+'.'+p+'.'+crypto.sign('sha256',Buffer.from(h+'.'+p),privateKey).toString('base64url');}
+function login(ch,t,password){return ctx.surveyGoogleLogin_({challengeId:ch.challengeId,credential:t,password});}
+let ch=start(),t=token(ch);const first=login(ch,t);assert.equal(first.data.admin.email,'new@example.com');assert.equal(admins.length,3);assert.throws(()=>login(ch,t),{code:'GOOGLE_AUTH_INVALID'});
+ch=start();assert.equal(login(ch,token(ch)).data.admin.id,first.data.admin.id);assert.equal(admins.length,3);
+const a=admins[2];a.email='changed@example.com';ch=start();assert.equal(login(ch,token(ch)).data.admin.email,'changed@example.com');
+ch=start();t=token(ch,{sub:'existing-sub',email:'existing@example.com'});assert.throws(()=>login(ch,t),{code:'GOOGLE_LINK_REQUIRED'});assert.throws(()=>login(ch,t,'wrong'),{code:'INVALID_LOGIN'});
+ch=start();t=token(ch,{sub:'existing-sub',email:'existing@example.com'});assert.equal(login(ch,t,'legacy-pass').data.admin.id,'old-1');ch=start();assert.equal(login(ch,token(ch,{sub:'existing-sub',email:'existing@example.com'})).data.admin.id,'old-1');
+ch=start();t=token(ch,{sub:'different-sub',email:'existing@example.com'});assert.throws(()=>login(ch,t,'legacy-pass'),{code:'GOOGLE_LINK_CONFLICT'});
+admins[0].status='disabled';ch=start();assert.throws(()=>login(ch,token(ch,{sub:'existing-sub',email:'existing@example.com'})),{code:'GOOGLE_ACCOUNT_UNAVAILABLE'});
+for(const overrides of [{aud:'wrong'},{iss:'https://example.com'},{exp:1},{nonce:'wrong'},{email_verified:false},{sub:''},{azp:'wrong'},{iat:Math.floor(Date.now()/1000)+1000}]){
+  ch=start();assert.throws(()=>login(ch,token(ch,overrides)),{code:'GOOGLE_AUTH_INVALID'});
+}
+ch=start();const other=crypto.generateKeyPairSync('rsa',{modulusLength:2048});assert.throws(()=>login(ch,token(ch,{},other.privateKey)),{code:'GOOGLE_AUTH_INVALID'});
+ch=start();assert.throws(()=>login(ch,token(ch,{},key.privateKey,{alg:'none'})),{code:'GOOGLE_AUTH_INVALID'});
+ch=start();assert.throws(()=>login(ch,'bad'),{code:'GOOGLE_AUTH_INVALID'});
+console.log('PASS: RSA signature, claims, replay, new registration, returning login, email changes, legacy linking, wrong password, conflicting binding, disabled account.');

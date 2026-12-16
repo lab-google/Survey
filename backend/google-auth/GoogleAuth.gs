@@ -131,7 +131,7 @@ function surveyGoogleLogin_(input){
   }
   surveyGoogleConsume_(id,nonce);
   // Registration retains all original account initialization and permission rules.
-  var password='G9a!'+surveyGoogleRandom_();
+  var password='G9a!'+surveyGoogleRandom_().slice(0,28);
   var registered=register_({email:email,password:password,confirmPassword:password});
   if(!registered||!registered.ok||!registered.data||!registered.data.token)throw surveyGoogleError_();
   var identity=session_(registered.data.token,'admin');

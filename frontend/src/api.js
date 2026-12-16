@@ -30,12 +30,14 @@ export const createRequestId = () =>
 async function request(action, payload = {}) {
   if (!ENDPOINT) throw new ApiError({ code: 'CONFIG', message: '服務暫時無法使用，請稍後再試。' });
   const requestId = payload.requestId || createRequestId();
-  const maxAttempts = RETRYABLE_ACTIONS.has(String(action)) ? MAX_ATTEMPTS : 3;
+  const isCreate = action === 'adminCreateProject';
+  const maxAttempts = isCreate || action === 'adminCreateProjectStatus' ? 1 : RETRYABLE_ACTIONS.has(String(action)) ? MAX_ATTEMPTS : 3;
+  const timeoutMs = isCreate ? 90000 : REQUEST_TIMEOUT_MS;
   let lastError;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     if (attempt > 1) await wait(RETRY_DELAYS[Math.min(attempt - 1, RETRY_DELAYS.length - 1)]);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(ENDPOINT, {
         method: 'POST',

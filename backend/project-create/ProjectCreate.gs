@@ -82,28 +82,33 @@ function surveyCreateProject_(input){
     throw apiError_('CREATE_PENDING','專案建立結果尚待確認。');
   }
 }
-// For a newly created workbook only, initialize all defined sheets with one
-// Sheets batch; native initialization remains the fallback if unavailable.
-function surveyInitializeProjectSheets_(ss,definitions){
-  var started=Date.now();
+// Initialize via the advanced API before opening any native spreadsheet handle.
+// Native creation remains the fallback when the advanced API is unavailable.
+function surveyCreateWorkbook_(title,definitions){
+  var started=Date.now(),spreadsheetId=null;
   if(typeof Sheets!=='undefined'){
     try{
-      SpreadsheetApp.flush();
-      var existing=ss.getSheets().map(function(s){return s.getName();});
-      if(Object.keys(definitions).some(function(n){return existing.indexOf(n)>=0;}))throw new Error('not a fresh workbook');
-      var requests=[],ids=ss.getSheets().map(function(s){return s.getSheetId();}),next=1000;
+      var sheets=[],requests=[],id=1000;
       Object.keys(definitions).forEach(function(name){
-        while(ids.indexOf(next)>=0)next++;
-        var id=next++,headers=definitions[name],cols=Math.max(26,headers.length);
-        requests.push({addSheet:{properties:{sheetId:id,title:name,gridProperties:{rowCount:1000,columnCount:cols,frozenRowCount:1}}}});
-        requests.push({updateCells:{start:{sheetId:id,rowIndex:0,columnIndex:0},rows:[{values:headers.map(function(h){return {userEnteredValue:{stringValue:String(h)},userEnteredFormat:{textFormat:{bold:true},backgroundColor:{red:219/255,green:234/255,blue:254/255}}};})}],fields:'userEnteredValue,userEnteredFormat'}});
-        headers.forEach(function(h,i){if(isPlainTextColumn_(h))requests.push({repeatCell:{range:{sheetId:id,startRowIndex:1,endRowIndex:1000,startColumnIndex:i,endColumnIndex:i+1},cell:{userEnteredFormat:{numberFormat:{type:'TEXT',pattern:'@'}}},fields:'userEnteredFormat.numberFormat'}});});
+        var sheetId=id++,headers=definitions[name],cols=Math.max(26,headers.length);
+        sheets.push({properties:{sheetId:sheetId,title:name,gridProperties:{rowCount:1000,columnCount:cols,frozenRowCount:1}}});
+        requests.push({updateCells:{start:{sheetId:sheetId,rowIndex:0,columnIndex:0},rows:[{values:headers.map(function(h){return {userEnteredValue:{stringValue:String(h)},userEnteredFormat:{textFormat:{bold:true},backgroundColor:{red:219/255,green:234/255,blue:254/255}}};})}],fields:'userEnteredValue,userEnteredFormat'}});
+        headers.forEach(function(h,i){if(isPlainTextColumn_(h))requests.push({repeatCell:{range:{sheetId:sheetId,startRowIndex:1,endRowIndex:1000,startColumnIndex:i,endColumnIndex:i+1},cell:{userEnteredFormat:{numberFormat:{type:'TEXT',pattern:'@'}}},fields:'userEnteredFormat.numberFormat'}});});
       });
-      Sheets.Spreadsheets.batchUpdate({requests:requests},ss.getId());
-      console.log(JSON.stringify({event:'survey_create_sheet_batch',durationMs:Date.now()-started,sheets:Object.keys(definitions).length}));
-      return SpreadsheetApp.openById(ss.getId());
-    }catch(e){console.log('survey_create_sheet_native_fallback');}
+      var created=Sheets.Spreadsheets.create({properties:{title:title},sheets:sheets});
+      spreadsheetId=created.spreadsheetId;
+      if(!spreadsheetId)throw Error('Advanced workbook creation did not return ID');
+      Sheets.Spreadsheets.batchUpdate({requests:requests},spreadsheetId);
+      var initialized=SpreadsheetApp.openById(spreadsheetId);
+      if(!Object.keys(definitions).every(function(name){return !!initialized.getSheetByName(name);}))throw Error('Workbook sheets not visible');
+      console.log(JSON.stringify({event:'survey_create_sheet_batch',durationMs:Date.now()-started,sheets:sheets.length}));
+      return initialized;
+    }catch(e){
+      console.log('survey_create_sheet_native_fallback');
+      if(!spreadsheetId&&!/accessNotConfigured|SERVICE_DISABLED|has not been used|is disabled|API has not been enabled|PERMISSION_DENIED|insufficient authentication scopes|does not have permission|not authorized|permission/i.test(String(e&&e.message||e)))throw e;
+    }
   }
+  var ss=spreadsheetId?SpreadsheetApp.openById(spreadsheetId):SpreadsheetApp.create(title);
   ensureSheets_(ss,definitions);
   console.log(JSON.stringify({event:'survey_create_sheet_native',durationMs:Date.now()-started,sheets:Object.keys(definitions).length}));
   return ss;

@@ -40,3 +40,40 @@ ch=start();const other=crypto.generateKeyPairSync('rsa',{modulusLength:2048});as
 ch=start();assert.throws(()=>login(ch,token(ch,{},key.privateKey,{alg:'none'})),{code:'GOOGLE_AUTH_INVALID'});
 ch=start();assert.throws(()=>login(ch,'bad'),{code:'GOOGLE_AUTH_INVALID'});
 console.log('PASS: RSA signature, claims, replay, new registration, returning login, email changes, legacy linking, wrong password, conflicting binding, disabled account.');
+
+ctx.Utilities.base64EncodeWebSafe=b=>Buffer.from(b).toString("base64url");
+const reply=(status,data)=>({getResponseCode:()=>status,getContentText:()=>JSON.stringify(data)});
+let identity={sub:'redirect-test-001',email:'redirect-fixture@example.test',email_verified:true};
+let exchangeCount=0;
+ctx.UrlFetchApp.fetch=(url,opts)=>{
+  if(url===ctx.SURVEY_OAUTH_BASE+'/token?grant_type=pkce'){
+    exchangeCount++;
+    const p=JSON.parse(opts.payload);
+    assert.equal(p.auth_code,'fixture-code');
+    assert.match(p.code_verifier,/^[a-f0-9]{64}$/);
+    return reply(200,{provider_token:'fixture-provider-token',user:{identities:[{provider:'google',identity_data:{sub:identity.sub}}]}});
+  }
+  assert.equal(url,'https://openidconnect.googleapis.com/v1/userinfo');
+  assert.equal(opts.headers.Authorization,'Bearer fixture-provider-token');
+  return reply(200,identity);
+};
+const begin=()=>ctx.surveyGoogleChallenge_({mode:'redirect'}).data;
+let a=begin(),u=new URL(a.url);
+assert.equal(u.hostname,'unapiwajmgqqtdkixaab.supabase.co');
+assert.equal(u.searchParams.get('redirect_to'),'https://lab-google.github.io/Survey/');
+assert.equal(u.searchParams.get('provider'),'google');
+assert.equal(u.searchParams.get('code_challenge_method'),'s256');
+assert.equal(u.searchParams.get('code_challenge'),crypto.createHash('sha256').update(cache.get('survey.google.challenge.'+a.challengeId)).digest('base64url'));
+let loginRedirect=ctx.surveyGoogleLogin_({mode:'redirect',code:'fixture-code',challengeId:a.challengeId});
+assert.equal(loginRedirect.ok,true);assert(loginRedirect.data.token);
+assert.throws(()=>ctx.surveyGoogleLogin_({mode:'redirect',code:'fixture-code',challengeId:a.challengeId}));
+identity={sub:'bad-unverified',email:'unverified@example.test',email_verified:false};
+a=begin();assert.throws(()=>ctx.surveyGoogleLogin_({mode:'redirect',code:'fixture-code',challengeId:a.challengeId}));
+identity={sub:'redirect-existing',email:'legacy@example.test',email_verified:true};
+ctx.register_({email:identity.email,password:'valid-legacy-pass',confirmPassword:'valid-legacy-pass'});
+a=begin();assert.throws(()=>ctx.surveyGoogleLogin_({mode:'redirect',code:'fixture-code',challengeId:a.challengeId}),{code:'GOOGLE_LINK_REQUIRED'});
+const before=exchangeCount;
+loginRedirect=ctx.surveyGoogleLogin_({mode:'redirect',challengeId:a.challengeId,password:'valid-legacy-pass'});
+assert(loginRedirect.ok);assert.equal(exchangeCount,before);
+assert.throws(()=>ctx.surveyGoogleLogin_({mode:'redirect',challengeId:a.challengeId,password:'valid-legacy-pass'}));
+console.log('REDIRECT_PKCE_ACCOUNT_LINK_TESTS_PASS');

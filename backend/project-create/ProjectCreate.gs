@@ -1,0 +1,100 @@
+// Idempotent project creation. Only the short index reservation/commit uses
+// the existing global lock. Storage initialization runs outside that lock.
+function surveyCreateKey_(adminId,requestId){
+  if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{12,128}$/.test(requestId))throw apiError_('VALIDATION','建立請求已失效，請重新整理。');
+  return sha256_(String(adminId)+'|create|'+requestId);
+}
+function surveyCreateId_(key){return 'P'+key.slice(0,10).toUpperCase();}
+function surveyCreateStateKey_(key){return 'survey_create_v1_'+key;}
+function surveyCreateIndex_(id,adminId){
+  var found=rows_(master_().getSheetByName('專案索引')).find(function(x){return String(x.project_id)===id;});
+  if(found&&String(found.admin_id)!==String(adminId))throw apiError_('CREATE_CONFLICT','無法建立專案，請重新整理。');
+  return found||null;
+}
+function surveyCreateResult_(p){return {ok:true,data:Object.assign({},p,{stats:{total:0,loggedIn:0,draft:0,submitted:0,rate:0}})};}
+function surveyCreateStatus_(input){
+  var a=session_(input.token,'admin'),key=surveyCreateKey_(a.admin_id,input.requestId),id=surveyCreateId_(key);
+  var p=surveyCreateIndex_(id,a.admin_id);
+  if(p)return {ok:true,data:{state:'complete',project_id:id}};
+  var raw=PropertiesService.getScriptProperties().getProperty(surveyCreateStateKey_(key));
+  var state=raw?JSON.parse(raw):null;
+  return {ok:true,data:{state:state?(state.state==='failed'?'failed':Date.now()-state.started>420000?'unconfirmed':'pending'):'not_started'}};
+}
+function surveyCreateProject_(input){
+  var a=session_(input.token,'admin'),payload=input.project||{},name=safeText_(payload.name,120);
+  if(!name)throw apiError_('VALIDATION','請輸入問卷名稱。');
+  var key=surveyCreateKey_(a.admin_id,input.requestId),id=surveyCreateId_(key),stateKey=surveyCreateStateKey_(key);
+  var props=PropertiesService.getScriptProperties(),fingerprint=sha256_(JSON.stringify(payload)),started=Date.now();
+  var reserved=withLock_(function(){
+    var owner=rows_(master_().getSheetByName('管理員設定')).find(function(x){return String(x.admin_id)===String(a.admin_id)&&x.status==='active';});
+    if(!owner)throw apiError_('FORBIDDEN','管理員已停用。');
+    var prior=surveyCreateIndex_(id,a.admin_id);
+    if(prior)return {existing:prior};
+    var raw=props.getProperty(stateKey),state=raw?JSON.parse(raw):null;
+    if(state){
+      if(state.fingerprint!==fingerprint)throw apiError_('CREATE_CONFLICT','此建立請求內容已變更。');
+      // Never rerun a potentially unfinished write, even after client timeout.
+      if(state.state!=='failed')throw apiError_('CREATE_PENDING','專案建立結果尚待確認。');
+      // A definitively failed invocation must be started as a new user operation.
+      throw apiError_('CREATE_FAILED','這次建立未完成，請重新新增專案。');
+    }
+    props.setProperty(stateKey,JSON.stringify({state:'pending',started:started,fingerprint:fingerprint}));
+    return {owner:owner};
+  });
+  if(reserved.existing)return surveyCreateResult_(reserved.existing);
+  try{
+    var s=createProjectStorage_(reserved.owner,name,id),now=now_();
+    putSettings_(s.spreadsheet.getSheetByName('專案設定'),{description:safeText_(payload.description,10000),completion_message:safeText_(payload.completionMessage||'您的問卷已成功送出。',1000),show_progress:payload.showProgress!==false,access_mode:'specified',sections:[{id:'S1',title:'問卷內容',description:'',order:1}]});
+    SpreadsheetApp.flush();
+    var front=props.getProperty('FRONTEND_URL')||'';
+    var p={project_id:s.projectId,admin_id:a.admin_id,project_name:name,project_status:payload.status||'草稿',folder_id:s.folderId,spreadsheet_id:s.spreadsheetId,login_url:front?front.replace(/\/$/,'')+'/#/survey/'+s.projectId+'/login':'',start_date:payload.startDate||'',end_date:payload.endDate||'',created_at:now,updated_at:now};
+    var result=withLock_(function(){
+      var existing=surveyCreateIndex_(id,a.admin_id);
+      if(existing)return existing;
+      var owner=rows_(master_().getSheetByName('管理員設定')).find(function(x){return String(x.admin_id)===String(a.admin_id)&&x.status==='active';});
+      if(!owner)throw apiError_('FORBIDDEN','管理員已停用。');
+      append_(master_().getSheetByName('專案索引'),p);
+      SpreadsheetApp.flush();
+      try{logMaster_(a.admin_id,p.project_id,'管理員',a.admin_id,'建立專案','專案',p.project_id,'建立 '+name);}catch(e){console.log('survey_create_audit_failed');}
+      return p;
+    });
+    props.deleteProperty(stateKey);
+    console.log(JSON.stringify({event:'survey_create_complete',durationMs:Date.now()-started}));
+    return surveyCreateResult_(result);
+  }catch(e){
+    // If index commit succeeded but response/audit failed, return the existing project.
+    try{
+      var committed=surveyCreateIndex_(id,a.admin_id);
+      if(committed){props.deleteProperty(stateKey);return surveyCreateResult_(committed);}
+    }catch(_){throw apiError_('CREATE_PENDING','專案建立結果尚待確認。');}
+    // Preserve unknown commit outcomes; do not permit another write automatically.
+    console.log(JSON.stringify({event:'survey_create_failed',durationMs:Date.now()-started}));
+    throw apiError_('CREATE_PENDING','專案建立結果尚待確認。');
+  }
+}
+// For a newly created workbook only, initialize all defined sheets with one
+// Sheets batch; native initialization remains the fallback if unavailable.
+function surveyInitializeProjectSheets_(ss,definitions){
+  var started=Date.now();
+  if(typeof Sheets!=='undefined'){
+    try{
+      SpreadsheetApp.flush();
+      var existing=ss.getSheets().map(function(s){return s.getName();});
+      if(Object.keys(definitions).some(function(n){return existing.indexOf(n)>=0;}))throw new Error('not a fresh workbook');
+      var requests=[],ids=ss.getSheets().map(function(s){return s.getSheetId();}),next=1000;
+      Object.keys(definitions).forEach(function(name){
+        while(ids.indexOf(next)>=0)next++;
+        var id=next++,headers=definitions[name],cols=Math.max(26,headers.length);
+        requests.push({addSheet:{properties:{sheetId:id,title:name,gridProperties:{rowCount:1000,columnCount:cols,frozenRowCount:1}}}});
+        requests.push({updateCells:{start:{sheetId:id,rowIndex:0,columnIndex:0},rows:[{values:headers.map(function(h){return {userEnteredValue:{stringValue:String(h)},userEnteredFormat:{textFormat:{bold:true},backgroundColor:{red:219/255,green:234/255,blue:254/255}}};})}],fields:'userEnteredValue,userEnteredFormat'}});
+        headers.forEach(function(h,i){if(isPlainTextColumn_(h))requests.push({repeatCell:{range:{sheetId:id,startRowIndex:1,endRowIndex:1000,startColumnIndex:i,endColumnIndex:i+1},cell:{userEnteredFormat:{numberFormat:{type:'TEXT',pattern:'@'}}},fields:'userEnteredFormat.numberFormat'}});});
+      });
+      Sheets.Spreadsheets.batchUpdate({requests:requests},ss.getId());
+      console.log(JSON.stringify({event:'survey_create_sheet_batch',durationMs:Date.now()-started,sheets:Object.keys(definitions).length}));
+      return SpreadsheetApp.openById(ss.getId());
+    }catch(e){console.log('survey_create_sheet_native_fallback');}
+  }
+  ensureSheets_(ss,definitions);
+  console.log(JSON.stringify({event:'survey_create_sheet_native',durationMs:Date.now()-started,sheets:Object.keys(definitions).length}));
+  return ss;
+}

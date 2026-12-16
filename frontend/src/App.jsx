@@ -228,6 +228,8 @@ function Dashboard() {
     [projects, setProjects] = useState([]),
     [error, setError] = useState(null),
     [creating, setCreating] = useState(false),
+    [showCreate, setShowCreate] = useState(false),
+    [projectName, setProjectName] = useState(""),
     [loading, setLoading] = useState(true);
   useEffect(() => {
     if (!admin) return;
@@ -250,9 +252,11 @@ function Dashboard() {
     })();
     return ()=>{active=false;};
   },[admin?.token]);
-  async function create() {
-    const name = prompt("請輸入問卷名稱");
-    if (!name) return;
+  async function create(event) {
+    event.preventDefault();
+    const name = projectName.trim();
+    if (!name || creating) return;
+    setError(null);
     setCreating(true);
     try {
       const r = await api.adminCreateProject({
@@ -277,14 +281,34 @@ function Dashboard() {
             <h1>你的問卷專案</h1>
             <p>建立、發布、追蹤與匯出都集中在這裡。</p>
           </div>
-          <button
+          {!showCreate && <button
+            type="button"
             className="btn secondary"
-            disabled={creating}
-            onClick={create}
+            onClick={() => { setProjectName(""); setError(null); setShowCreate(true); }}
           >
-            {creating ? "處理中…" : "＋ 新增專案"}
-          </button>
+            ＋ 新增專案
+          </button>}
         </section>
+        {showCreate && (
+          <form className="card stack project-create-form" onSubmit={create} aria-label="新增專案">
+            <h2>新增專案</h2>
+            <div className="field">
+              <label htmlFor="new-project-name">問卷名稱</label>
+              <input id="new-project-name" className="input" autoFocus required value={projectName}
+                onChange={(event) => setProjectName(event.target.value)}
+                placeholder="請輸入問卷名稱" disabled={creating} />
+            </div>
+            <div className="row project-create-actions">
+              <button type="submit" className="btn primary" disabled={creating || !projectName.trim()}>
+                {creating ? "建立中…" : "建立專案"}
+              </button>
+              <button type="button" className="btn ghost" disabled={creating}
+                onClick={() => { setShowCreate(false); setProjectName(""); setError(null); }}>
+                取消
+              </button>
+            </div>
+          </form>
+        )}
         <ErrorBox error={error} />
         {loading ? (
           <div className="alert">資料載入中，請稍候…</div>
@@ -322,8 +346,7 @@ function Dashboard() {
               <div className="card">
                 <h2>尚無專案</h2>
                 <p className="muted">
-                  新增第一份問卷後，系統會自動建立私人 Drive 資料夾與 Google
-                  Sheet。
+                  新增第一份問卷後，系統會自動顯示於此
                 </p>
               </div>
             )}
@@ -539,7 +562,7 @@ function Settings({ admin, projectId, data, setData, reload, setError, reportSav
   }, [form, admin.token, projectId, setError, setData]);
   async function remove() {
     const text = prompt(
-      `刪除會將整個專案資料夾移至垃圾桶。請輸入「${p.project_name}」確認：`,
+      `刪除後，此專案及其問卷資料將無法再從系統中查看。請輸入「${p.project_name}」確認：`,
     );
     if (text !== p.project_name) return;
     try {
@@ -679,7 +702,7 @@ function Users({ admin, projectId, data, setData, reload, setError, reportSaveSt
     setPagingUsers(true);
     try{
       const r=await api.adminUsers({token:admin.token,projectId,page,pageSize});
-      if(!Array.isArray(r.data?.rows))throw new Error("使用者名單分頁回應不完整");
+      if(!Array.isArray(r.data?.rows))throw new Error("無法載入完整的使用者名單，請重新整理。");
       const {rows,...meta}=r.data;
       setData(current=>({...current,users:rows,userPage:meta}));
     }catch(x){setError(x);}finally{setPagingUsers(false);}
@@ -1459,7 +1482,7 @@ function LinkedMatrixEditor({ admin, projectId, data, setError, getSchema, q, on
       </div>
     </fieldset>
     <div className="linked-matrix-editor-grid">
-      <div className="field"><label>使用者與顯示項目（Excel 兩欄）</label><p className="muted small">每列：使用者 ID [TAB] 項目名稱；使用者 ID 只用於配對，不會顯示在問卷。儲存於專案 Google Sheet 的「連結型選項設定」分頁，系統不另設字數上限。</p><textarea className="input" style={{minHeight:180}} placeholder={'A001\t台北據點\nA001\t桃園據點\nA002\t台中據點'} value={assignments} onChange={(e) => setAssignments(e.target.value)} /></div>
+      <div className="field"><label>使用者與顯示項目（Excel 兩欄）</label><p className="muted small">每列：使用者 ID [TAB] 項目名稱；使用者 ID 只用於配對，不會顯示在問卷。</p><textarea className="input" style={{minHeight:180}} placeholder={'A001\t台北據點\nA001\t桃園據點\nA002\t台中據點'} value={assignments} onChange={(e) => setAssignments(e.target.value)} /></div>
       <div className="field matrix-prompt-editor">
         <div className="row spread"><div><label>固定問項</label><p className="muted small">每個問項會依序往右顯示為矩陣欄位。</p></div><button type="button" className="btn secondary" onClick={addPrompt}>＋ 新增問項</button></div>
         {!prompts.length && <div className="matrix-prompt-empty">尚未建立固定問項，請按「新增問項」。</div>}
@@ -1529,7 +1552,7 @@ function Responses({admin,projectId,data}){
     try{
       const r=await api.adminResponses({token:admin.token,projectId,page,pageSize});
       if(seq!==serial.current)return;
-      if(!Array.isArray(r.data?.answers)||!Number.isFinite(r.data.total))throw new Error("回答資料分頁回應不完整");
+      if(!Array.isArray(r.data?.answers)||!Number.isFinite(r.data.total))throw new Error("無法載入完整的回答資料，請重新整理。");
       setResult(r.data);
     }catch(x){if(seq===serial.current)setError(x);}finally{if(seq===serial.current)setLoading(false);}
   }
@@ -1810,7 +1833,7 @@ function Attachments({ admin, projectId }) {
   const serial=useRef(0);
   async function load(page=pageInfo.page,pageSize=pageInfo.pageSize){
     const seq=++serial.current;setLoading(true);setError(null);
-    try{const r=await api.adminAttachments({token:admin.token,projectId,page,pageSize});if(seq!==serial.current)return;if(!Array.isArray(r.data?.rows))throw new Error("附件分頁回應不完整");const {rows,...meta}=r.data;setRows(rows);setPageInfo(meta);}
+    try{const r=await api.adminAttachments({token:admin.token,projectId,page,pageSize});if(seq!==serial.current)return;if(!Array.isArray(r.data?.rows))throw new Error("無法載入完整的附件清單，請重新整理。");const {rows,...meta}=r.data;setRows(rows);setPageInfo(meta);}
     catch(x){if(seq===serial.current)setError(x);}finally{if(seq===serial.current)setLoading(false);}
   }
 

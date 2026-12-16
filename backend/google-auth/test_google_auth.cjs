@@ -68,6 +68,9 @@ assert.equal(u.searchParams.get('code_challenge'),crypto.createHash('sha256').up
 let loginRedirect=ctx.surveyGoogleLogin_({mode:'redirect',code:'fixture-code',challengeId:a.challengeId});
 assert.equal(loginRedirect.ok,true);assert(loginRedirect.data.token);
 assert.throws(()=>ctx.surveyGoogleLogin_({mode:'redirect',code:'fixture-code',challengeId:a.challengeId}));
+identity={sub:'redirect-gmail-auto',email:'redirect-existing@gmail.com',email_verified:true};
+const existing=ctx.register_({email:identity.email,password:'valid-legacy-pass',confirmPassword:'valid-legacy-pass'}).data.admin;
+a=begin();assert.equal(ctx.surveyGoogleLogin_({mode:'redirect',code:'fixture-code',challengeId:a.challengeId}).data.admin.id,existing.id);
 identity={sub:'bad-unverified',email:'unverified@example.test',email_verified:false};
 a=begin();assert.throws(()=>ctx.surveyGoogleLogin_({mode:'redirect',code:'fixture-code',challengeId:a.challengeId}));
 identity={sub:'redirect-existing',email:'legacy@example.test',email_verified:true};
@@ -79,4 +82,22 @@ assert(loginRedirect.ok);assert.equal(exchangeCount,before);
 assert.throws(()=>ctx.surveyGoogleLogin_({mode:'redirect',challengeId:a.challengeId,password:'valid-legacy-pass'}));
 console.log('REDIRECT_PKCE_ACCOUNT_LINK_TESTS_PASS');
 
+}
+
+{
+  const gmail=ctx.register_({email:'auto-fixture@gmail.com',password:'old-password-123',confirmPassword:'old-password-123'}).data.admin;
+  const ch=start(),t=token(ch,{sub:'auto-gmail-sub',email:'AUTO-FIXTURE@gmail.com'});
+  assert.equal(login(ch,t).data.admin.id,gmail.id);
+  const count=admins.length;
+  const repeat=start();assert.equal(login(repeat,token(repeat,{sub:'auto-gmail-sub',email:'auto-fixture@gmail.com'})).data.admin.id,gmail.id);
+  assert.equal(admins.length,count);
+  const conflict=start();assert.throws(()=>login(conflict,token(conflict,{sub:'different-google-id',email:'auto-fixture@gmail.com'})),{code:'GOOGLE_LINK_CONFLICT'});
+  const workspace=ctx.register_({email:'staff@example.org',password:'old-password-123',confirmPassword:'old-password-123'}).data.admin;
+  const c=start();assert.equal(login(c,token(c,{sub:'workspace-sub',email:'staff@example.org',hd:'example.org'})).data.admin.id,workspace.id);
+  const disabled=admins.find(x=>x.admin_id===gmail.id);disabled.status='disabled';
+  const d=start();assert.throws(()=>login(d,token(d,{sub:'auto-gmail-sub',email:'auto-fixture@gmail.com'})),{code:'GOOGLE_ACCOUNT_UNAVAILABLE'});
+  const old=ctx.register_({email:'unbound@gmail.com',password:'old-password-123',confirmPassword:'old-password-123'}).data.admin;
+  admins.find(x=>x.admin_id===old.id).status='disabled';
+  const e=start();assert.throws(()=>login(e,token(e,{sub:'new-disabled-sub',email:'unbound@gmail.com'})),{code:'GOOGLE_ACCOUNT_UNAVAILABLE'});
+  console.log('AUTO_LINK_VERIFIED_GMAIL_WORKSPACE_CONFLICT_DISABLED_PASS');
 }

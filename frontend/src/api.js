@@ -12,7 +12,9 @@ const RETRYABLE_ACTIONS = new Set([
 
 export class ApiError extends Error {
   constructor(error) {
-    super(error?.message || '系統暫時無法處理');
+    const message = error?.message || '系統暫時無法處理';
+    const internalStorageDetail = /(?:Google\s*(?:Drive|Sheets?)|DriveApp|SpreadsheetApp|Apps\s*Script|VITE_GAS_API_URL|雲端硬碟|試算表|資料夾|資料庫|spreadsheetId|folderId|Exception:\s)/i;
+    super(internalStorageDetail.test(message) ? '暫時無法完成操作，請稍後再試。' : message);
     this.code = error?.code || 'NETWORK';
     this.details = error?.details || null;
     this.status = error?.status || 0;

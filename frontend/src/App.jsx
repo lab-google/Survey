@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { api, adminSession, userSession } from "./api";
+import { api, adminSession, userSession, createRequestId } from "./api";
 import { mergeSurveyAnswers, resumeGuestId, resumeUrl } from "./surveySync";
 import {
   LoginPage,
@@ -230,7 +230,45 @@ function Dashboard() {
     [creating, setCreating] = useState(false),
     [showCreate, setShowCreate] = useState(false),
     [projectName, setProjectName] = useState(""),
+    [pendingCreate, setPendingCreate] = useState(null),
+    [createNotice, setCreateNotice] = useState(""),
     [loading, setLoading] = useState(true);
+  const createBusyRef = useRef(false);
+  const createStorageKey = admin ? `survey.create.pending.${admin.admin?.id || admin.admin?.email || admin.admin?.name || "admin"}` : null;
+  function rememberCreate(value) {
+    setPendingCreate(value);
+    if (createStorageKey) {
+      if (value) sessionStorage.setItem(createStorageKey, JSON.stringify(value));
+      else sessionStorage.removeItem(createStorageKey);
+    }
+  }
+  function finishCreate(id) {
+    rememberCreate(null);
+    setCreateNotice("");
+    go("/admin/projects/" + id);
+  }
+  async function confirmCreate(operation, allowSubmit = false) {
+    const r = await api.adminCreateProjectStatus({token:admin.token, requestId:operation.requestId});
+    const state = r.data?.state;
+    if (state === "complete" && r.data.project_id) { finishCreate(r.data.project_id); return; }
+    if (state === "failed") { rememberCreate(null); setCreateNotice(""); setError(new Error("專案尚未建立，請重新建立。")); return; }
+    if (allowSubmit && (state === "not_started" || state === "ready")) {
+      const created = await api.adminCreateProject({token:admin.token, requestId:operation.requestId, project:{name:operation.name}});
+      if (!created.data?.project_id) throw new Error("建立結果尚待確認。");
+      finishCreate(created.data.project_id); return;
+    }
+    setCreateNotice(state === "unconfirmed" ? "建立結果仍未確認，請稍後再確認進度，避免重複建立。" : "建立結果尚待確認，請按「確認建立進度」，不用重新新增。");
+  }
+  useEffect(() => {
+    if (!admin || !createStorageKey) return;
+    let operation;
+    try { operation = JSON.parse(sessionStorage.getItem(createStorageKey) || "null"); } catch (_) { return; }
+    if (!operation?.requestId || !operation.name || createBusyRef.current) return;
+    setPendingCreate(operation);setProjectName(operation.name);setShowCreate(true);
+    setCreateNotice("正在確認上一次的建立結果…");
+    createBusyRef.current=true;setCreating(true);
+    confirmCreate(operation).catch(() => setCreateNotice("尚未取得建立結果，請按「確認建立進度」。")).finally(() => {createBusyRef.current=false;setCreating(false);});
+  }, [admin?.token, createStorageKey]);
   useEffect(() => {
     if (!admin) return;
     let active=true;
@@ -255,20 +293,24 @@ function Dashboard() {
   async function create(event) {
     event.preventDefault();
     const name = projectName.trim();
-    if (!name || creating) return;
-    setError(null);
-    setCreating(true);
+    if (!name || createBusyRef.current) return;
+    createBusyRef.current=true;setCreating(true);setError(null);
+    const operation = pendingCreate || {name,requestId:createRequestId()};
+    rememberCreate(operation);
+    setCreateNotice(pendingCreate ? "正在確認建立進度…" : "正在建立專案，請勿重複送出…");
     try {
-      const r = await api.adminCreateProject({
-        token: admin.token,
-        project: { name },
-      });
-      go("/admin/projects/" + r.data.project_id);
+      if (pendingCreate) { await confirmCreate(operation,true); return; }
+      const r = await api.adminCreateProject({token:admin.token,requestId:operation.requestId,project:{name:operation.name}});
+      if (!r.data?.project_id) throw new Error("建立結果尚待確認。");
+      finishCreate(r.data.project_id);
     } catch (x) {
-      setError(x);
-    } finally {
-      setCreating(false);
-    }
+      if (["CREATE_FAILED","VALIDATION","FORBIDDEN","CREATE_CONFLICT"].includes(x.code)) {
+        rememberCreate(null);setCreateNotice("");setError(x);
+      } else {
+        try { await confirmCreate(operation); }
+        catch (_) { setCreateNotice("尚未取得建立結果，請按「確認建立進度」，不用重新新增。"); }
+      }
+    } finally { createBusyRef.current=false;setCreating(false); }
   }
   if (!admin) return null;
   return (
@@ -296,14 +338,15 @@ function Dashboard() {
               <label htmlFor="new-project-name">問卷名稱</label>
               <input id="new-project-name" className="input" autoFocus required value={projectName}
                 onChange={(event) => setProjectName(event.target.value)}
-                placeholder="請輸入問卷名稱" disabled={creating} />
+                placeholder="請輸入問卷名稱" maxLength={120} disabled={creating || !!pendingCreate} />
             </div>
+            {createNotice && <p className="muted" role="status">{createNotice}</p>}
             <div className="row project-create-actions">
               <button type="submit" className="btn primary" disabled={creating || !projectName.trim()}>
-                {creating ? "建立中…" : "建立專案"}
+                {creating ? "處理中…" : pendingCreate ? "確認建立進度" : "建立專案"}
               </button>
-              <button type="button" className="btn ghost" disabled={creating}
-                onClick={() => { setShowCreate(false); setProjectName(""); setError(null); }}>
+              <button type="button" className="btn ghost" disabled={creating || !!pendingCreate}
+                onClick={() => { setShowCreate(false); setProjectName(""); setError(null); setCreateNotice(""); }}>
                 取消
               </button>
             </div>

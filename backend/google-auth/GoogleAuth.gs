@@ -1,0 +1,140 @@
+// Google sign-in for Survey. No Google Client Secret is needed for ID tokens.
+// Reuse the existing public MonsterPort browser client; Survey owns its sessions.
+var SURVEY_GOOGLE_CLIENT_ID='113413961731-ul2hvkcuf5ljnm0dp134bbefol1ksmts.apps.googleusercontent.com';
+var SURVEY_GOOGLE_BINDINGS='Google登入綁定';
+function surveyGoogleError_(){return apiError_('GOOGLE_AUTH_INVALID','Google 登入驗證失敗，請重新選擇帳號。');}
+function surveyGoogleRandom_(){return Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');}
+function surveyGoogleChallenge_(input){
+  var id=surveyGoogleRandom_(),nonce=surveyGoogleRandom_();
+  CacheService.getScriptCache().put('survey.google.challenge.'+id,nonce,600);
+  return {ok:true,data:{clientId:SURVEY_GOOGLE_CLIENT_ID,challengeId:id,nonce:nonce}};
+}
+function surveyGoogleChallengeNonce_(id){
+  if(typeof id!=='string'||!(/^[a-f0-9]{64}$/i.test(id)))throw surveyGoogleError_();
+  var nonce=CacheService.getScriptCache().get('survey.google.challenge.'+id);
+  if(!nonce)throw surveyGoogleError_();
+  return nonce;
+}
+function surveyGoogleConsume_(id,nonce){
+  return withLock_(function(){
+    if(surveyGoogleChallengeNonce_(id)!==nonce)throw surveyGoogleError_();
+    CacheService.getScriptCache().remove('survey.google.challenge.'+id);
+  });
+}
+function surveyGoogleBytes_(s){
+  if(typeof s!=='string'||!(/^[A-Za-z0-9_-]+$/.test(s))||s.length%4===1)throw surveyGoogleError_();
+  return Utilities.base64DecodeWebSafe(s+'='.repeat((4-s.length%4)%4)).map(function(b){return b&255;});
+}
+function surveyGoogleJson_(s){
+  return JSON.parse(Utilities.newBlob(surveyGoogleBytes_(s).map(function(b){return b>127?b-256:b;})).getDataAsString('UTF-8'));
+}
+function surveyGoogleHex_(bytes){return bytes.map(function(b){return ('0'+(b&255).toString(16)).slice(-2);}).join('');}
+// RFC 8017 RSASSA-PKCS1-v1_5 SHA-256. Compare the entire encoded message,
+// not a substring, and require a 2048-bit or larger Google RSA modulus.
+function surveyGoogleVerifyRsa_(signed,signature,key){
+  if(key.kty!=='RSA'||key.alg&&key.alg!=='RS256'||key.use&&key.use!=='sig')return false;
+  var mod=surveyGoogleBytes_(key.n),ex=surveyGoogleBytes_(key.e),sig=surveyGoogleBytes_(signature);
+  if(mod.length<256||mod.length>512||sig.length!==mod.length||mod[0]<128||ex.length>4)return false;
+  var n=BigInt('0x'+surveyGoogleHex_(mod)),e=BigInt('0x'+surveyGoogleHex_(ex)),x=BigInt('0x'+surveyGoogleHex_(sig));
+  if(e<3n||e%2n===0n||x>=n)return false;
+  var y=1n;
+  while(e>0n){if(e%2n===1n)y=y*x%n;x=x*x%n;e=e/2n;}
+  var actual=y.toString(16).padStart(mod.length*2,'0');
+  var digest=surveyGoogleHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,signed,Utilities.Charset.UTF_8));
+  var tail='3031300d060960864801650304020105000420'+digest;
+  var padding=mod.length-3-tail.length/2;
+  return padding>=8&&actual==='0001'+'ff'.repeat(padding)+'00'+tail;
+}
+function surveyGoogleKeys_(force){
+  var cache=CacheService.getScriptCache(),name='survey.google.jwks.v1';
+  if(!force){var cached=cache.get(name);if(cached)return JSON.parse(cached);}
+  var response=UrlFetchApp.fetch('https://www.googleapis.com/oauth2/v3/certs',{muteHttpExceptions:true,followRedirects:false});
+  if(response.getResponseCode()!==200)throw apiError_('SERVICE_BUSY','Google 驗證暫時無法使用，請稍後重試。');
+  var data=JSON.parse(response.getContentText()),headers=response.getAllHeaders(),control='';
+  Object.keys(headers).forEach(function(k){if(k.toLowerCase()==='cache-control')control=String(headers[k]);});
+  var match=control.match(/max-age=(\d+)/i),ttl=match?Math.min(21600,Number(match[1])):300;
+  if(!Array.isArray(data.keys)||!data.keys.length)throw surveyGoogleError_();
+  if(ttl>0)cache.put(name,JSON.stringify(data.keys),ttl);
+  return data.keys;
+}
+function surveyGoogleVerify_(credential,nonce){
+  try{
+    if(typeof credential!=='string'||credential.length>12000)throw surveyGoogleError_();
+    var parts=credential.split('.');
+    if(parts.length!==3)throw surveyGoogleError_();
+    var header=surveyGoogleJson_(parts[0]),claims=surveyGoogleJson_(parts[1]);
+    if(!header||header.alg!=='RS256'||typeof header.kid!=='string'||header.kid.length>200)throw surveyGoogleError_();
+    var now=Math.floor(Date.now()/1000);
+    if(!claims||claims.aud!==SURVEY_GOOGLE_CLIENT_ID||
+       (claims.azp&&claims.azp!==SURVEY_GOOGLE_CLIENT_ID)||
+       ['accounts.google.com','https://accounts.google.com'].indexOf(claims.iss)<0||
+       !Number.isInteger(claims.exp)||claims.exp<=now||
+       !Number.isInteger(claims.iat)||claims.iat>now+60||
+       claims.nonce!==nonce||claims.email_verified!==true||
+       typeof claims.sub!=='string'||!claims.sub||claims.sub.length>255||
+       typeof claims.email!=='string'||!validEmail_(claims.email))throw surveyGoogleError_();
+    var key=surveyGoogleKeys_(false).filter(function(k){return k.kid===header.kid;})[0];
+    if(!key)key=surveyGoogleKeys_(true).filter(function(k){return k.kid===header.kid;})[0];
+    if(!key||!surveyGoogleVerifyRsa_(parts[0]+'.'+parts[1],parts[2],key))throw surveyGoogleError_();
+    return claims;
+  }catch(e){if(e&&e.code==='SERVICE_BUSY')throw e;throw surveyGoogleError_();}
+}
+function surveyGoogleAdmin_(id){
+  var sheet=master_().getSheetByName('管理員設定');
+  var admin=rows_(sheet).filter(function(a){return String(a.admin_id)===String(id);})[0];
+  if(!admin||admin.status!=='active')throw apiError_('GOOGLE_ACCOUNT_UNAVAILABLE','此管理帳號無法登入。');
+  return admin;
+}
+function surveyGoogleMapping_(sub){
+  var sheet=master_().getSheetByName(SURVEY_GOOGLE_BINDINGS);
+  if(!sheet)return null;
+  var key=sha256_(sub),rows=rows_(sheet);
+  return rows.filter(function(r){return r.google_sub_hash===key;})[0]||null;
+}
+function surveyGoogleBind_(sub,id){
+  return withLock_(function(){
+    var ss=master_(),sheet=ss.getSheetByName(SURVEY_GOOGLE_BINDINGS);
+    if(!sheet){sheet=ss.insertSheet(SURVEY_GOOGLE_BINDINGS);sheet.appendRow(['google_sub_hash','admin_id','created_at']);}
+    var key=sha256_(sub),rows=rows_(sheet);
+    var conflict=rows.filter(function(r){return r.google_sub_hash===key||String(r.admin_id)===String(id);});
+    if(conflict.length){
+      if(conflict.length===1&&conflict[0].google_sub_hash===key&&String(conflict[0].admin_id)===String(id))return;
+      throw apiError_('GOOGLE_LINK_CONFLICT','此管理帳號已綁定其他 Google 帳號。');
+    }
+    surveyGoogleAdmin_(id);
+    sheet.appendRow([key,String(id),now_()]);
+  });
+}
+function surveyGoogleSession_(admin){
+  return {ok:true,data:{token:createSession_('admin',{admin_id:admin.admin_id,admin_name:admin.admin_name,email:admin.email,role:admin.role||'user'}),admin:publicAdmin_(admin)}};
+}
+function surveyGoogleLogin_(input){
+  var id=input.challengeId,nonce=surveyGoogleChallengeNonce_(id);
+  var claims=surveyGoogleVerify_(input.credential,nonce),mapping=surveyGoogleMapping_(claims.sub);
+  if(mapping){
+    surveyGoogleConsume_(id,nonce);
+    return surveyGoogleSession_(surveyGoogleAdmin_(mapping.admin_id));
+  }
+  var email=claims.email.trim().toLowerCase();
+  var accounts=rows_(master_().getSheetByName('管理員設定')).filter(function(a){return String(a.email||'').trim().toLowerCase()===email;});
+  // Never silently attach an unverified legacy account based on its email alone.
+  if(accounts.length){
+    if(typeof input.password!=='string'||!input.password)throw apiError_('GOOGLE_LINK_REQUIRED','此 Email 已有問卷怪獸帳號，請輸入原密碼完成首次綁定。');
+    surveyGoogleConsume_(id,nonce);
+    var signed=adminLogin_({email:email,password:input.password});
+    if(!signed||!signed.ok||!signed.data||!signed.data.token)throw surveyGoogleError_();
+    var identity=session_(signed.data.token,'admin');
+    var admin=surveyGoogleAdmin_(identity.admin_id);
+    if(String(admin.email||'').trim().toLowerCase()!==email)throw surveyGoogleError_();
+    surveyGoogleBind_(claims.sub,admin.admin_id);
+    return signed;
+  }
+  surveyGoogleConsume_(id,nonce);
+  // Registration retains all original account initialization and permission rules.
+  var password='G9a!'+surveyGoogleRandom_();
+  var registered=register_({email:email,password:password,confirmPassword:password});
+  if(!registered||!registered.ok||!registered.data||!registered.data.token)throw surveyGoogleError_();
+  var identity=session_(registered.data.token,'admin');
+  surveyGoogleBind_(claims.sub,identity.admin_id);
+  return registered;
+}

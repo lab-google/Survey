@@ -5,6 +5,7 @@ var SURVEY_GOOGLE_BINDINGS='Google登入綁定';
 function surveyGoogleError_(){return apiError_('GOOGLE_AUTH_INVALID','Google 登入驗證失敗，請重新選擇帳號。');}
 function surveyGoogleRandom_(){return Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');}
 function surveyGoogleChallenge_(input){
+  if(input&&input.mode==='redirect')return surveyGoogleOAuthStart_();
   var id=surveyGoogleRandom_(),nonce=surveyGoogleRandom_();
   CacheService.getScriptCache().put('survey.google.challenge.'+id,nonce,600);
   return {ok:true,data:{clientId:SURVEY_GOOGLE_CLIENT_ID,challengeId:id,nonce:nonce}};
@@ -109,10 +110,15 @@ function surveyGoogleSession_(admin){
   return {ok:true,data:{token:createSession_('admin',{admin_id:admin.admin_id,admin_name:admin.admin_name,email:admin.email,role:admin.role||'user'}),admin:publicAdmin_(admin)}};
 }
 function surveyGoogleLogin_(input){
+  if(input.mode==='redirect')return surveyGoogleOAuthLogin_(input);
   var id=input.challengeId,nonce=surveyGoogleChallengeNonce_(id);
-  var claims=surveyGoogleVerify_(input.credential,nonce),mapping=surveyGoogleMapping_(claims.sub);
+  var claims=surveyGoogleVerify_(input.credential,nonce);
+  return surveyGoogleFinish_(claims,input,function(){surveyGoogleConsume_(id,nonce);});
+}
+function surveyGoogleFinish_(claims,input,consume){
+  var mapping=surveyGoogleMapping_(claims.sub);
   if(mapping){
-    surveyGoogleConsume_(id,nonce);
+    consume();
     return surveyGoogleSession_(surveyGoogleAdmin_(mapping.admin_id));
   }
   var email=claims.email.trim().toLowerCase();
@@ -120,7 +126,7 @@ function surveyGoogleLogin_(input){
   // Never silently attach an unverified legacy account based on its email alone.
   if(accounts.length){
     if(typeof input.password!=='string'||!input.password)throw apiError_('GOOGLE_LINK_REQUIRED','此 Email 已有問卷怪獸帳號，請輸入原密碼完成首次綁定。');
-    surveyGoogleConsume_(id,nonce);
+    consume();
     var signed=adminLogin_({email:email,password:input.password});
     if(!signed||!signed.ok||!signed.data||!signed.data.token)throw surveyGoogleError_();
     var identity=session_(signed.data.token,'admin');
@@ -129,7 +135,7 @@ function surveyGoogleLogin_(input){
     surveyGoogleBind_(claims.sub,admin.admin_id);
     return signed;
   }
-  surveyGoogleConsume_(id,nonce);
+  consume();
   // Registration retains all original account initialization and permission rules.
   var password='G9a!'+surveyGoogleRandom_().slice(0,28);
   var registered=register_({email:email,password:password,confirmPassword:password});
@@ -137,4 +143,50 @@ function surveyGoogleLogin_(input){
   var identity=session_(registered.data.token,'admin');
   surveyGoogleBind_(claims.sub,identity.admin_id);
   return registered;
+}
+
+// Shared MonsterPort Google identity provider; no Queue business tables are queried.
+// PKCE verifier and verified claims stay in the GAS server cache.
+var SURVEY_OAUTH_BASE='https://unapiwajmgqqtdkixaab.supabase.co/auth/v1';
+var SURVEY_OAUTH_KEY='sb_publishable_L09XC4Tekm6cZaPTTczm3g_Aap-SOSy';
+var SURVEY_OAUTH_RETURN='https://lab-google.github.io/Survey/';
+function surveyGoogleOAuthStart_(){
+  var c=surveyGoogleChallenge_({}).data;
+  var pkce=Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,c.nonce,Utilities.Charset.UTF_8)).replace(/=+$/,'');
+  var params={provider:'google',redirect_to:SURVEY_OAUTH_RETURN,code_challenge:pkce,code_challenge_method:'s256',scopes:'openid email profile',prompt:'select_account'};
+  var query=Object.keys(params).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(params[k]);}).join('&');
+  return {ok:true,data:{url:SURVEY_OAUTH_BASE+'/authorize?'+query,challengeId:c.challengeId}};
+}
+function surveyGoogleOAuthClaims_(code,verifier){
+  if(typeof code!=='string'||!code||code.length>2048)throw surveyGoogleError_();
+  var response=UrlFetchApp.fetch(SURVEY_OAUTH_BASE+'/token?grant_type=pkce',{method:'post',contentType:'application/json',headers:{apikey:SURVEY_OAUTH_KEY},payload:JSON.stringify({auth_code:code,code_verifier:verifier}),muteHttpExceptions:true,followRedirects:false});
+  if(response.getResponseCode()!==200)throw surveyGoogleError_();
+  var result=JSON.parse(response.getContentText());
+  if(typeof result.provider_token!=='string'||!result.provider_token||result.provider_token.length>8192)throw surveyGoogleError_();
+  var userinfo=UrlFetchApp.fetch('https://openidconnect.googleapis.com/v1/userinfo',{headers:{Authorization:'Bearer '+result.provider_token},muteHttpExceptions:true,followRedirects:false});
+  if(userinfo.getResponseCode()!==200)throw surveyGoogleError_();
+  var c=JSON.parse(userinfo.getContentText());
+  if(!c||c.email_verified!==true||typeof c.sub!=='string'||!c.sub||c.sub.length>255||typeof c.email!=='string'||!validEmail_(c.email))throw surveyGoogleError_();
+  var identities=result.user&&result.user.identities;
+  if(!Array.isArray(identities)||!identities.some(function(i){return i.provider==='google'&&(String(i.id)===c.sub||String(i.identity_data&&i.identity_data.sub)===c.sub);}))throw surveyGoogleError_();
+  return {sub:c.sub,email:c.email};
+}
+function surveyGoogleOAuthLogin_(input){
+  var id=input.challengeId;
+  if(typeof id!=='string'||!(/^[a-f0-9]{64}$/i.test(id)))throw surveyGoogleError_();
+  var cache=CacheService.getScriptCache(),key='survey.google.pending.'+id;
+  var pending=cache.get(key);
+  if(!pending){
+    var verifier=surveyGoogleChallengeNonce_(id);
+    surveyGoogleConsume_(id,verifier);
+    var claims=surveyGoogleOAuthClaims_(input.code,verifier);
+    pending=JSON.stringify(claims);
+    cache.put(key,pending,300);
+  }
+  return surveyGoogleFinish_(JSON.parse(pending),input,function(){
+    withLock_(function(){
+      if(cache.get(key)!==pending)throw surveyGoogleError_();
+      cache.remove(key);
+    });
+  });
 }

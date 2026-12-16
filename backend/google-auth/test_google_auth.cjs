@@ -41,6 +41,7 @@ ch=start();assert.throws(()=>login(ch,token(ch,{},key.privateKey,{alg:'none'})),
 ch=start();assert.throws(()=>login(ch,'bad'),{code:'GOOGLE_AUTH_INVALID'});
 console.log('PASS: RSA signature, claims, replay, new registration, returning login, email changes, legacy linking, wrong password, conflicting binding, disabled account.');
 
+{
 ctx.Utilities.base64EncodeWebSafe=b=>Buffer.from(b).toString("base64url");
 const reply=(status,data)=>({getResponseCode:()=>status,getContentText:()=>JSON.stringify(data)});
 let identity={sub:'redirect-test-001',email:'redirect-fixture@example.test',email_verified:true};
@@ -77,3 +78,5 @@ loginRedirect=ctx.surveyGoogleLogin_({mode:'redirect',challengeId:a.challengeId,
 assert(loginRedirect.ok);assert.equal(exchangeCount,before);
 assert.throws(()=>ctx.surveyGoogleLogin_({mode:'redirect',challengeId:a.challengeId,password:'valid-legacy-pass'}));
 console.log('REDIRECT_PKCE_ACCOUNT_LINK_TESTS_PASS');
+
+}

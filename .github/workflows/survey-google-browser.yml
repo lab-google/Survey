@@ -20,7 +20,7 @@ jobs:
           npm ci
           npm install --no-save --package-lock=false playwright
           npx playwright install chromium
-      - name: Verify live Google and Email login UI
+      - name: Verify live redirect Google and Email login UI
         working-directory: frontend
         run: |
           node --input-type=module <<'JS'
@@ -29,36 +29,22 @@ jobs:
           const browser=await chromium.launch({headless:true});
           try {
             const page=await browser.newPage({locale:'zh-TW',viewport:{width:1280,height:800}});
-            page.on('console',m=>console.log('BROWSER_CONSOLE',m.type(),m.text().slice(0,400)));
-            page.on('pageerror',e=>console.log('BROWSER_ERROR',e.message));
-            page.on('requestfailed',r=>console.log('REQUEST_FAILED',new URL(r.url()).hostname,new URL(r.url()).pathname.slice(0,150),r.failure()?.errorText));
-            page.on('response',r=>{if(r.status()>=400)console.log('HTTP_ERROR',r.status(),new URL(r.url()).hostname,new URL(r.url()).pathname.slice(0,150));});
             const base='https://lab-google.github.io/Survey/';
             for(const path of ['#/admin/login','#/register']){
-              let ready=false;
-              for(let i=0;i<2;i++){
-                await page.goto(base+path,{waitUntil:'domcontentloaded'});
-                try{
-                  await page.locator('[aria-label="使用 Google 帳號繼續"] iframe').waitFor({state:'visible',timeout:15000});
-                  ready=true;break;
-                }catch(e){console.log('UI_DIAGNOSTIC',i+1,await page.locator('body').innerText(),await page.locator('[aria-label="使用 Google 帳號繼續"]').count(),await page.evaluate(()=>({gis:!!window.google?.accounts?.id,iframes:[...document.querySelectorAll('iframe')].map(x=>({host:x.src?new URL(x.src,location.href).hostname:'',width:x.offsetWidth,height:x.offsetHeight}))})));}
-              }
-              assert(ready,'Live Google button not rendered: '+path);
-              assert(await page.locator('input[type=password]').first().isVisible(),'Email password input missing');
-              const frame=page.locator('[aria-label="使用 Google 帳號繼續"] iframe').first();
-              assert((await frame.getAttribute('src')||'').startsWith('https://accounts.google.com/'),'Google hosted button missing');
-              const googleButton=page.frameLocator('[aria-label="使用 Google 帳號繼續"] iframe').first().getByRole('button').first();
-              await googleButton.waitFor({state:'visible',timeout:15000});
+              await page.goto(base+path,{waitUntil:'domcontentloaded'});
+              await page.getByRole('button',{name:'使用 Google 帳號繼續'}).waitFor({state:'visible',timeout:20000});
+              assert(await page.locator('input[type=password]').first().isVisible());
               console.log('LIVE_UI_PASS',path);
             }
             await page.goto(base+'#/admin/login');
-            const button=page.frameLocator('[aria-label="使用 Google 帳號繼續"] iframe').first().getByRole('button').first();
-            const popupEvent=page.waitForEvent('popup',{timeout:15000}).catch(()=>null);
-            await button.click();
-            const popup=await popupEvent;
-            assert(popup,'Google account chooser did not open');
-            await popup.waitForURL(u=>u.hostname==='accounts.google.com',{timeout:15000});
-            console.log('GOOGLE_ACCOUNT_CHOOSER_OPEN_PASS');
-            await popup.close();
+            await page.getByRole('button',{name:'使用 Google 帳號繼續'}).click();
+            await page.waitForURL(u=>u.hostname==='accounts.google.com',{timeout:90000});
+            await page.waitForLoadState('domcontentloaded');
+            const path=new URL(page.url()).pathname;
+            assert(!/error/i.test(path),'Google authorization returned an error path');
+            const body=await page.locator('body').innerText();
+            assert(!/redirect_uri_mismatch|invalid_client|origin_mismatch|access blocked|存取遭封鎖|存取權遭封鎖/i.test(body),'Google rejected OAuth configuration');
+            await page.locator('input[type=email], input[name=identifier]').first().waitFor({state:'visible',timeout:20000});
+            console.log('GOOGLE_SIGN_IN_PAGE_OPEN_PASS');
           }finally{await browser.close();}
           JS
